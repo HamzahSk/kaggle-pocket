@@ -121,19 +121,21 @@ def parse_cookies_flexible(raw: str) -> tuple[list[dict[str, Any]], str, list[st
                 domain = str(item.get("domain", "")).strip()
                 if domain and "kaggle" not in domain.lower():
                     continue
-                entry: dict[str, Any] = {
-                    "name": name,
-                    "value": value,
-                    "path": str(item.get("path") or "/"),
-                    "secure": True if name.startswith(("__Host-", "__Secure-")) else bool(item.get("secure", True)),
-                }
                 if name.startswith("__Host-"):
-                    entry["url"] = "https://www.kaggle.com/"
-                    entry["path"] = "/"
-                elif domain:
-                    entry["domain"] = domain
+                    entry = {
+                        "name": name,
+                        "value": value,
+                        "url": "https://www.kaggle.com/",
+                        "secure": True,
+                    }
                 else:
-                    entry["domain"] = ".kaggle.com"
+                    entry = {
+                        "name": name,
+                        "value": value,
+                        "path": str(item.get("path") or "/"),
+                        "domain": domain or ".kaggle.com",
+                        "secure": True if name.startswith("__Secure-") else bool(item.get("secure", True)),
+                    }
                 if "httpOnly" in item and isinstance(item["httpOnly"], bool):
                     entry["httpOnly"] = item["httpOnly"]
                 same_site = str(item.get("sameSite", "")).strip().lower()
@@ -163,17 +165,21 @@ def parse_cookies_flexible(raw: str) -> tuple[list[dict[str, Any]], str, list[st
             name = name.strip()
             if not name or not COOKIE_NAME_RE.match(name):
                 continue
-            entry = {
-                "name": name,
-                "value": value.strip(),
-                "path": path.strip() or "/",
-                "secure": True if name.startswith(("__Host-", "__Secure-")) else (secure_str.upper() == "TRUE"),
-            }
             if name.startswith("__Host-"):
-                entry["url"] = "https://www.kaggle.com/"
-                entry["path"] = "/"
+                entry = {
+                    "name": name,
+                    "value": value.strip(),
+                    "url": "https://www.kaggle.com/",
+                    "secure": True,
+                }
             else:
-                entry["domain"] = domain.strip()
+                entry = {
+                    "name": name,
+                    "value": value.strip(),
+                    "path": path.strip() or "/",
+                    "domain": domain.strip(),
+                    "secure": True if name.startswith("__Secure-") else (secure_str.upper() == "TRUE"),
+                }
             parsed.append(entry)
 
     # 3) Standard Cookie header: "name=value; name2=value2"
@@ -189,16 +195,21 @@ def parse_cookies_flexible(raw: str) -> tuple[list[dict[str, Any]], str, list[st
             name, value = name.strip(), value.strip()
             if not name or not COOKIE_NAME_RE.match(name):
                 continue
-            entry = {
-                "name": name,
-                "value": value,
-                "path": "/",
-                "secure": True,
-            }
             if name.startswith("__Host-"):
-                entry["url"] = "https://www.kaggle.com/"
+                entry = {
+                    "name": name,
+                    "value": value,
+                    "url": "https://www.kaggle.com/",
+                    "secure": True,
+                }
             else:
-                entry["domain"] = ".kaggle.com"
+                entry = {
+                    "name": name,
+                    "value": value,
+                    "path": "/",
+                    "domain": ".kaggle.com",
+                    "secure": True,
+                }
             parsed.append(entry)
 
     known_present = sorted({c["name"] for c in parsed if c["name"] in KNOWN_COOKIE_NAMES})
@@ -229,6 +240,10 @@ def normalize_api_path(url_str: str) -> tuple[str, str]:
             norm.append("<hex>")
         elif seg.startswith("eyJ") or ".." in seg:
             norm.append("<jwe>")
+        elif re.match(r"^[a-z]+\.[A-Z][A-Za-z]+Service$", seg):
+            norm.append(seg)
+        elif re.match(r"^[A-Z][A-Za-z0-9]+$", seg) and len(seg) <= 48:
+            norm.append(seg)
         elif re.match(r"^[A-Za-z0-9_.-]{28,}$", seg) and not seg.endswith((".html", ".js", ".css", ".json")):
             norm.append("<token>")
         else:
