@@ -1,0 +1,33 @@
+name: Scrape Kaggle notebook
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_ref:
+        description: Kaggle notebook owner/slug (one notebook only)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  scrape:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Fetch notebook using Kaggle session cookie
+        env:
+          KERNEL_REF: ${{ inputs.kernel_ref }}
+          KAGGLE_COOKIE: ${{ secrets.KAGGLE_COOKIE }}
+        run: python3 scripts/scrape_kaggle_notebook.py
+
+      - name: Upload notebook and structure (private repository artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: kaggle-notebook-scrape
+          path: scraped-notebook/
+          if-no-files-found: error
+          retention-days: 1
