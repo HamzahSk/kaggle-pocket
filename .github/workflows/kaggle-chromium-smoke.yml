@@ -83,7 +83,8 @@ jobs:
           from pathlib import Path
 
           summary = Path("structure-report/summary.md").read_text(encoding="utf-8")
-          report_json = Path("structure-report/report.json").read_text(encoding="utf-8")
+          report_obj = json.loads(Path("structure-report/report.json").read_text(encoding="utf-8"))
+          report_json = json.dumps(report_obj, ensure_ascii=False, separators=(",", ":"))
           # GitHub Checks API limit is 65535 chars for summary/text
           text_body = "```json\n" + report_json[:64000] + "\n```"
           if len(report_json) > 64000:

@@ -207,7 +207,7 @@ def parse_cookies_flexible(raw: str) -> tuple[list[dict[str, Any]], str, list[st
 
 
 def normalize_api_path(url_str: str) -> tuple[str, str]:
-    """Return (host, normalized_path) with query, fragment, IDs, and slugs stripped."""
+    """Return (host, normalized_path) with query, fragment, IDs, slugs, and tokens stripped."""
     p = urlparse(url_str)
     host = (p.hostname or "").lower()
     raw_path = p.path or "/"
@@ -227,7 +227,9 @@ def normalize_api_path(url_str: str) -> tuple[str, str]:
             norm.append("<uuid>")
         elif LONG_HEX_RE.match(seg):
             norm.append("<hex>")
-        elif re.match(r"^[A-Za-z0-9_-]{32,}$", seg):
+        elif seg.startswith("eyJ") or ".." in seg:
+            norm.append("<jwe>")
+        elif re.match(r"^[A-Za-z0-9_.-]{28,}$", seg) and not seg.endswith((".html", ".js", ".css", ".json")):
             norm.append("<token>")
         else:
             norm.append(seg[:60])
@@ -780,6 +782,17 @@ def visit_and_inspect(
             if entry.get("status") is not None:
                 seen[key]["status"] = entry["status"]
     result["network_patterns"] = list(seen.values())[:60]
+
+    # Refine auth status using actual API 401 signals (Kaggle can render avatar placeholder when signed out)
+    api_401_endpoints = [
+        n["path"] for n in result["network_patterns"]
+        if n.get("host") == "www.kaggle.com"
+        and n.get("status") == 401
+        and any(k in n.get("path", "") for k in ("GetCurrentUserTheme", "CheckForNudge", "GetRecentlyViewedItems"))
+    ]
+    result["auth_api_401_count"] = len(api_401_endpoints)
+    if api_401_endpoints or redirected_to_login:
+        result["authenticated_likely"] = False
     return result, first_href
 
 
@@ -789,15 +802,17 @@ def render_markdown_summary(report: dict[str, Any]) -> str:
     lines.append("## Session / Cookie")
     lines.append(f"- Secret source: `{cookie_meta.get('secret_source', 'unknown')}`")
     lines.append(f"- Parsed format: `{cookie_meta.get('format', 'unknown')}`")
-    lines.append(f"- Cookies parsed: `{cookie_meta.get('parsed_count', 0)}` / loaded: `{cookie_meta.get('loaded_count', 0)}`")
+    lines.append(f"- Cookies parsed: `{cookie_meta.get('parsed_count', 0)}` / loaded: `{cookie_meta.get('loaded_count', 0)}` / failed: `{cookie_meta.get('failed_count', 0)}`")
     lines.append(f"- Known Kaggle cookie names present: `{', '.join(cookie_meta.get('known_names_present', [])) or 'none'}`")
+    if cookie_meta.get("failed_known_names"):
+        lines.append(f"- Failed known cookies: `{', '.join(cookie_meta['failed_known_names'])}`")
     lines.append(f"- Other cookie count (redacted): `{cookie_meta.get('other_count', 0)}`")
     lines.append("")
 
     for section in report.get("inspections", []):
         lines.append(f"## {section.get('label')}")
         lines.append(f"- HTTP status: `{section.get('http_status')}` | Final route: `{section.get('final_route')}`")
-        lines.append(f"- Redirected to login: `{section.get('redirected_to_login')}` | Authenticated likely: `{section.get('authenticated_likely')}`")
+        lines.append(f"- Redirected to login: `{section.get('redirected_to_login')}` | Authenticated likely: `{section.get('authenticated_likely')}` | Auth API 401s: `{section.get('auth_api_401_count', 0)}`")
         dom = section.get("dom") or {}
         if dom:
             layout = dom.get("layout", {})
@@ -893,13 +908,19 @@ def main() -> int:
             ),
         )
         loaded = 0
+        failed_cookies = 0
+        failed_known_names: list[str] = []
         for c in cookies:
             try:
                 context.add_cookies([c])
                 loaded += 1
             except Exception:
-                continue
+                failed_cookies += 1
+                if c.get("name") in KNOWN_COOKIE_NAMES:
+                    failed_known_names.append(str(c["name"]))
         cookie_meta["loaded_count"] = loaded
+        cookie_meta["failed_count"] = failed_cookies
+        cookie_meta["failed_known_names"] = sorted(set(failed_known_names))
 
         page = context.new_page()
         network_log: list[dict[str, Any]] = []
@@ -1009,15 +1030,14 @@ def main() -> int:
                 finally:
                     mobile_context.close()
 
-            # 4) If authenticated, also check /work/code structure (read-only list of own notebooks, zero titles/slugs printed)
-            if code_res.get("authenticated_likely"):
-                work_res, _ = visit_and_inspect(
-                    page,
-                    "https://www.kaggle.com/work/code",
-                    "work_code_desktop",
-                    network_log,
-                )
-                report["inspections"].append(work_res)
+            # 4) Always check /work/code briefly (read-only) to definitively test session authentication
+            work_res, _ = visit_and_inspect(
+                page,
+                "https://www.kaggle.com/work/code",
+                "work_code_desktop",
+                network_log,
+            )
+            report["inspections"].append(work_res)
         finally:
             context.close()
             browser.close()
