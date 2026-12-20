@@ -76,6 +76,12 @@ class LibraryStore(context: Context) {
                 dockerImage = notebook.dockerImage,
                 savedAt = System.currentTimeMillis(),
                 sizeBytes = notebook.rawSource.toByteArray().size.toLong(),
+                isPrivate = notebook.isPrivate,
+                categoryIds = notebook.categoryIds,
+                datasetDataSources = notebook.datasetDataSources,
+                competitionDataSources = notebook.competitionDataSources,
+                kernelDataSources = notebook.kernelDataSources,
+                modelDataSources = notebook.modelDataSources,
             )
             sourceFile(notebook.ref).writeText(notebook.rawSource)
             val list = (_saved.value.filterNot { it.ref == notebook.ref } + entry)

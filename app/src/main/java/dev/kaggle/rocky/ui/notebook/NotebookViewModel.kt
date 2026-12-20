@@ -7,11 +7,15 @@ import android.os.Environment
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dev.kaggle.rocky.data.KernelFileDto
+import dev.kaggle.rocky.data.KernelStatusResponse
 import dev.kaggle.rocky.data.LibraryStore
 import dev.kaggle.rocky.data.NotebookRepository
 import dev.kaggle.rocky.model.Notebook
+import dev.kaggle.rocky.model.NotebookParser
+import dev.kaggle.rocky.model.TocEntry
 import dev.kaggle.rocky.util.userMessage
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -22,7 +26,11 @@ data class NotebookUiState(
     val loading: Boolean = true,
     val refreshing: Boolean = false,
     val notebook: Notebook? = null,
+    val toc: List<TocEntry> = emptyList(),
     val outputFiles: List<KernelFileDto> = emptyList(),
+    val runLog: String? = null,
+    val logsLoading: Boolean = false,
+    val status: KernelStatusResponse? = null,
     val savedOffline: Boolean = false,
     val offlineCopy: Boolean = false,
     val error: String? = null,
@@ -41,6 +49,8 @@ class NotebookViewModel(
     private val _state = MutableStateFlow(NotebookUiState())
     val state: StateFlow<NotebookUiState> = _state.asStateFlow()
 
+    private var cachedOutputLinks: Map<String, String> = emptyMap()
+
     init {
         load(initial = true)
     }
@@ -48,6 +58,12 @@ class NotebookViewModel(
     fun retry() = load(initial = _state.value.notebook == null)
 
     fun refresh() = load(initial = false)
+
+    fun refreshLogs() {
+        viewModelScope.launch {
+            loadMetaAndLogs()
+        }
+    }
 
     private fun load(initial: Boolean) {
         viewModelScope.launch {
@@ -61,18 +77,20 @@ class NotebookViewModel(
             try {
                 val loaded = repository.load(owner, slug)
                 val saved = library.isSaved(loaded.notebook.ref)
+                val toc = NotebookParser.extractTableOfContents(loaded.notebook.cells)
                 _state.update {
                     it.copy(
                         loading = false,
                         refreshing = false,
                         notebook = loaded.notebook,
+                        toc = toc,
                         offlineCopy = loaded.offline,
                         savedOffline = saved,
                         error = null,
                     )
                 }
                 repository.recordView(loaded.notebook)
-                loadOutputs()
+                loadMetaAndLogs()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -83,10 +101,33 @@ class NotebookViewModel(
         }
     }
 
-    private fun loadOutputs() {
-        viewModelScope.launch {
-            val files = repository.outputFiles(owner, slug)
-            _state.update { it.copy(outputFiles = files) }
+    private suspend fun loadMetaAndLogs() {
+        _state.update { it.copy(logsLoading = true) }
+        try {
+            val filesDeferred = viewModelScope.async { repository.outputFiles(owner, slug) }
+            val outputDeferred = viewModelScope.async { repository.outputWithLog(owner, slug) }
+            val statusDeferred = viewModelScope.async { repository.status(owner, slug) }
+
+            val files = filesDeferred.await()
+            val output = outputDeferred.await()
+            val status = statusDeferred.await()
+
+            if (output != null && output.files.isNotEmpty()) {
+                cachedOutputLinks = output.files.associate { it.fileName to it.url }
+            }
+
+            _state.update {
+                it.copy(
+                    outputFiles = files,
+                    runLog = output?.log?.takeIf { log -> log.isNotBlank() },
+                    status = status,
+                    logsLoading = false,
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            _state.update { it.copy(logsLoading = false) }
         }
     }
 
@@ -108,7 +149,8 @@ class NotebookViewModel(
         viewModelScope.launch {
             _state.update { it.copy(downloading = file.name) }
             try {
-                val url = repository.outputLinks(owner, slug)[file.name]
+                val url = cachedOutputLinks[file.name]
+                    ?: repository.outputLinks(owner, slug).also { cachedOutputLinks = it }[file.name]
                 if (url.isNullOrBlank()) {
                     _state.update { it.copy(downloading = null, message = "Link unduhan tidak tersedia untuk file ini.") }
                     return@launch
