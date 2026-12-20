@@ -17,27 +17,29 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 /**
- * Kaggle accepts two kinds of credentials:
- *  - a personal API token (`KGAT_...`) sent as `Authorization: Bearer ...`
- *  - the legacy username + API key pair, sent as HTTP Basic auth.
+ * Kaggle session cookies are the primary sign-in method. API-token and legacy
+ * username/key credentials remain readable for existing installations.
  */
 sealed interface Credentials {
     data class Token(val token: String) : Credentials
     data class Basic(val username: String, val key: String) : Credentials
+    data class Cookie(val cookieHeader: String, val xsrfToken: String) : Credentials
 
-    val authorizationHeader: String
+    val authorizationHeader: String?
         get() = when (this) {
             is Token -> "Bearer $token"
             is Basic -> "Basic " + Base64.encodeToString(
                 "$username:$key".toByteArray(Charsets.UTF_8),
                 Base64.NO_WRAP
             )
+            is Cookie -> null
         }
 
     val accountLabel: String
         get() = when (this) {
             is Token -> "API token"
             is Basic -> username
+            is Cookie -> "Kaggle session"
         }
 }
 
@@ -50,6 +52,8 @@ class CredentialStore(private val context: Context) {
         val token = stringPreferencesKey("token")
         val username = stringPreferencesKey("username")
         val key = stringPreferencesKey("key")
+        val cookie = stringPreferencesKey("cookie")
+        val xsrf = stringPreferencesKey("xsrf")
     }
 
     val flow: Flow<Credentials?> = context.credentialDataStore.data.map { prefs ->
@@ -59,6 +63,11 @@ class CredentialStore(private val context: Context) {
                 val user = prefs[Keys.username]?.let { SecretCrypto.decrypt(it) }
                 val key = prefs[Keys.key]?.let { SecretCrypto.decrypt(it) }
                 if (user != null && key != null) Credentials.Basic(user, key) else null
+            }
+            "cookie" -> {
+                val cookie = prefs[Keys.cookie]?.let { SecretCrypto.decrypt(it) }
+                val xsrf = prefs[Keys.xsrf]?.let { SecretCrypto.decrypt(it) }.orEmpty()
+                cookie?.let { Credentials.Cookie(it, xsrf) }
             }
             else -> null
         }
@@ -74,12 +83,24 @@ class CredentialStore(private val context: Context) {
                     prefs[Keys.token] = SecretCrypto.encrypt(credentials.token)
                     prefs.remove(Keys.username)
                     prefs.remove(Keys.key)
+                    prefs.remove(Keys.cookie)
+                    prefs.remove(Keys.xsrf)
                 }
                 is Credentials.Basic -> {
                     prefs[Keys.mode] = "basic"
                     prefs[Keys.username] = SecretCrypto.encrypt(credentials.username)
                     prefs[Keys.key] = SecretCrypto.encrypt(credentials.key)
                     prefs.remove(Keys.token)
+                    prefs.remove(Keys.cookie)
+                    prefs.remove(Keys.xsrf)
+                }
+                is Credentials.Cookie -> {
+                    prefs[Keys.mode] = "cookie"
+                    prefs[Keys.cookie] = SecretCrypto.encrypt(credentials.cookieHeader)
+                    prefs[Keys.xsrf] = SecretCrypto.encrypt(credentials.xsrfToken)
+                    prefs.remove(Keys.token)
+                    prefs.remove(Keys.username)
+                    prefs.remove(Keys.key)
                 }
             }
         }

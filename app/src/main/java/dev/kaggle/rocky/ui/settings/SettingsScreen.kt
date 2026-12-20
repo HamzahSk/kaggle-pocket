@@ -371,11 +371,13 @@ private fun themeLabel(mode: ThemeMode): String = when (mode) {
 private fun accountTitle(credentials: Credentials?): String = when (credentials) {
     is Credentials.Basic -> credentials.username
     is Credentials.Token -> "Token pribadi"
+    is Credentials.Cookie -> "Sesi Kaggle"
     null -> "Belum tersambung"
 }
 
 private fun accountSubtitle(credentials: Credentials?): String = when (credentials) {
     is Credentials.Basic -> "Login dengan username + API key"
     is Credentials.Token -> "Token ••••${credentials.token.takeLast(4)}"
+    is Credentials.Cookie -> "Autentikasi cookie • tersimpan terenkripsi"
     null -> "Masuk lagi untuk mengambil notebook"
 }

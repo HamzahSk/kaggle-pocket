@@ -58,7 +58,7 @@ import dev.kaggle.rocky.util.userMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-private enum class AuthMode { Token, Basic }
+private enum class AuthMode { Cookie, Token, Basic }
 
 @Composable
 fun AuthScreen() {
@@ -66,7 +66,8 @@ fun AuthScreen() {
     val container = Graph.container
     val scope = rememberCoroutineScope()
 
-    var mode by rememberSaveable { mutableStateOf(AuthMode.Token) }
+    var mode by rememberSaveable { mutableStateOf(AuthMode.Cookie) }
+    var cookieText by rememberSaveable { mutableStateOf("") }
     var token by rememberSaveable { mutableStateOf("") }
     var username by rememberSaveable { mutableStateOf("") }
     var key by rememberSaveable { mutableStateOf("") }
@@ -78,6 +79,21 @@ fun AuthScreen() {
     fun submit() {
         if (loading) return
         val credentials = when (mode) {
+            AuthMode.Cookie -> {
+                val pairs = cookieText.lineSequence()
+                    .map { it.trim().removePrefix("cookie:").trim() }
+                    .filter { it.contains('=') }
+                    .joinToString("; ")
+                val xsrf = pairs.split(';').map { it.trim() }
+                    .firstOrNull { it.startsWith("XSRF-TOKEN=") }
+                    ?.substringAfter('=')
+                    .orEmpty()
+                if (pairs.isBlank() || !pairs.contains("__Host-KAGGLEID=")) {
+                    error = "Tempel cookie Kaggle lengkap. Cookie __Host-KAGGLEID wajib ada."
+                    return
+                }
+                Credentials.Cookie(pairs, xsrf)
+            }
             AuthMode.Token -> {
                 if (token.isBlank()) {
                     error = "Tempel API token Kaggle dulu ya."
@@ -168,29 +184,31 @@ fun AuthScreen() {
                     .padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text("Masuk dengan akun Kaggle", style = MaterialTheme.typography.titleLarge)
+                Text("Masuk dengan sesi Kaggle", style = MaterialTheme.typography.titleLarge)
                 Text(
-                    text = "Rocky mengambil notebook lewat API resmi Kaggle (kernels/pull) lalu merendernya di perangkat. Tanpa Chrome.",
+                    text = "Cookie dipakai oleh permintaan native, lalu isi notebook dirender di Rocky—halaman Kaggle tidak dibuka di WebView.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = mode == AuthMode.Token,
-                        onClick = { mode = AuthMode.Token; error = null },
-                        label = { Text("API Token") },
-                        modifier = Modifier.weight(1f),
+                if (mode == AuthMode.Cookie) {
+                    OutlinedTextField(
+                        value = cookieText,
+                        onValueChange = { cookieText = it; error = null },
+                        label = { Text("Cookie header Kaggle") },
+                        placeholder = { Text("cookie: ka_sessionid=…") },
+                        minLines = 4,
+                        maxLines = 8,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        modifier = Modifier.fillMaxWidth(),
                     )
-                    FilterChip(
-                        selected = mode == AuthMode.Basic,
-                        onClick = { mode = AuthMode.Basic; error = null },
-                        label = { Text("Username + Key") },
-                        modifier = Modifier.weight(1f),
+                    Text(
+                        "Cookie sesi setara password. Jangan tempel di chat atau bagikan; sesi yang pernah dibagikan sebaiknya dicabut/logout.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
                     )
-                }
-
-                if (mode == AuthMode.Token) {
+                } else if (mode == AuthMode.Token) {
                     OutlinedTextField(
                         value = token,
                         onValueChange = { token = it; error = null },
