@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       kernel_ref:
-        description: Notebook owner/slug to open in Chromium
+        description: Notebook owner/slug to inspect in Chromium, or 'auto' to inspect /code and discover one notebook
         required: true
         type: string
 
@@ -29,8 +29,32 @@ jobs:
           python -m pip install --disable-pip-version-check playwright==1.51.0
           python -m playwright install --with-deps chromium
 
-      - name: Open the Kaggle notebook in headless Chromium
+      - name: Detect cookie secret source
+        id: cookie_src
+        env:
+          HAS_COOKIE: ${{ secrets.COOKIE != '' }}
+          HAS_KAGGLE_COOKIE: ${{ secrets.KAGGLE_COOKIE != '' }}
+        run: |
+          if [ "$HAS_COOKIE" = "true" ]; then
+            echo "source=COOKIE" >> "$GITHUB_OUTPUT"
+          elif [ "$HAS_KAGGLE_COOKIE" = "true" ]; then
+            echo "source=KAGGLE_COOKIE" >> "$GITHUB_OUTPUT"
+          else
+            echo "source=MISSING" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Inspect Kaggle notebook website structure in headless Chromium
         env:
           KERNEL_REF: ${{ inputs.kernel_ref }}
-          KAGGLE_COOKIE: ${{ secrets.KAGGLE_COOKIE }}
-        run: python scripts/test_kaggle_chromium.py
+          KAGGLE_COOKIE: ${{ secrets.COOKIE || secrets.KAGGLE_COOKIE }}
+          COOKIE_SECRET_SOURCE: ${{ steps.cookie_src.outputs.source }}
+        run: python scripts/inspect_kaggle_structure.py
+
+      - name: Upload sanitized structure report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kaggle-structure-report
+          path: structure-report/
+          if-no-files-found: warn
+          retention-days: 1
