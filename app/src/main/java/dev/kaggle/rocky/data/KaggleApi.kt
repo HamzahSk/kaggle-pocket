@@ -1,5 +1,6 @@
 package dev.kaggle.rocky.data
 
+import android.webkit.CookieManager
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
@@ -123,7 +124,7 @@ class KaggleApi(
             .addQueryParameter("page", "1")
             .addQueryParameter("pageSize", "1")
             .build()
-        val body = get(url, candidate.authorizationHeader)
+        val body = get(url, candidate = candidate)
         return runCatching {
             KaggleResponses.parseKernelList(body).kernels.firstOrNull()?.ref.orEmpty()
         }.getOrDefault("")
@@ -132,33 +133,48 @@ class KaggleApi(
     private fun base(path: String): HttpUrl.Builder =
         "https://www.kaggle.com/api/v1/$path".toHttpUrl().newBuilder()
 
-    private suspend fun get(url: HttpUrl, authHeader: String? = null): String = withContext(Dispatchers.IO) {
-        val auth = authHeader
-            ?: credentials.current()?.authorizationHeader
-            ?: throw NotAuthenticatedException()
-        val request = Request.Builder()
-            .url(url)
-            .header("Authorization", auth)
-            .header("Accept", "application/json")
-            .header("User-Agent", USER_AGENT)
-            .get()
-            .build()
-
-        var lastError: IOException? = null
-        repeat(2) { attempt ->
-            try {
-                client.newCall(request).execute().use { response ->
-                    if (response.isSuccessful) return@withContext response.body?.string().orEmpty()
-                    throw response.toException()
-                }
-            } catch (e: KaggleApiException) {
-                throw e
-            } catch (e: IOException) {
-                lastError = e
-                if (attempt == 0) Thread.sleep(600)
-            }
+    private suspend fun get(url: HttpUrl, candidate: Credentials? = null): String {
+        val stored = candidate ?: credentials.current() ?: throw NotAuthenticatedException()
+        val browserCookies = withContext(Dispatchers.Main) {
+            CookieManager.getInstance().getCookie("https://www.kaggle.com")
         }
-        throw lastError ?: IOException("Permintaan ke Kaggle gagal")
+        val auth = stored.authorizationHeader
+        val cookieHeader = when (stored) {
+            is Credentials.Cookie -> stored.cookieHeader
+            else -> browserCookies
+        }
+        if (auth == null && cookieHeader.isNullOrBlank()) throw NotAuthenticatedException()
+        return withContext(Dispatchers.IO) {
+            val requestBuilder = Request.Builder()
+                .url(url)
+                .header("Accept", "application/json")
+                .header("Origin", "https://www.kaggle.com")
+                .header("Referer", "https://www.kaggle.com/")
+                .header("User-Agent", USER_AGENT)
+                .get()
+            auth?.let { requestBuilder.header("Authorization", it) }
+            cookieHeader?.takeIf { it.isNotBlank() }?.let { requestBuilder.header("Cookie", it) }
+            (stored as? Credentials.Cookie)?.xsrfToken?.takeIf { it.isNotBlank() }?.let {
+                requestBuilder.header("X-XSRF-TOKEN", it)
+            }
+            val request = requestBuilder.build()
+
+            var lastError: IOException? = null
+            repeat(2) { attempt ->
+                try {
+                    client.newCall(request).execute().use { response ->
+                        if (response.isSuccessful) return@withContext response.body?.string().orEmpty()
+                        throw response.toException()
+                    }
+                } catch (e: KaggleApiException) {
+                    throw e
+                } catch (e: IOException) {
+                    lastError = e
+                    if (attempt == 0) Thread.sleep(600)
+                }
+            }
+            throw lastError ?: IOException("Permintaan ke Kaggle gagal")
+        }
     }
 
     private fun Response.toException(): KaggleApiException {
