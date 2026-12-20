@@ -64,7 +64,7 @@ class KaggleApi(
                 group?.takeIf { it.isNotBlank() }?.let { addQueryParameter("group", it) }
             }
             .build()
-        return json.decodeFromString(KernelListResponse.serializer(), get(url))
+        return KaggleResponses.parseKernelList(get(url))
     }
 
     suspend fun pullKernel(owner: String, slug: String, version: Int? = null): KernelPullResponse {
@@ -73,7 +73,19 @@ class KaggleApi(
             .addQueryParameter("kernelSlug", slug)
             .apply { version?.let { addQueryParameter("versionLabel", "V$it") } }
             .build()
-        return json.decodeFromString(KernelPullResponse.serializer(), get(url))
+        val parsed = KaggleResponses.parseKernelPull(get(url))
+        val blob = parsed.blob
+        val meta = (parsed.metadata ?: KernelMetadataDto()).let { m ->
+            m.copy(
+                ref = m.ref.ifBlank { "$owner/$slug" },
+                author = m.author.ifBlank { owner },
+                slug = m.slug.ifBlank { slug },
+                title = m.title.ifBlank { m.ref.ifBlank { "$owner/$slug" } },
+                language = m.language.ifBlank { blob?.language.orEmpty() }.ifBlank { "python" },
+                kernelType = m.kernelType.ifBlank { blob?.kernelType.orEmpty() }.ifBlank { "notebook" },
+            )
+        }
+        return KernelPullResponse(metadata = meta, blob = blob)
     }
 
     suspend fun listFiles(owner: String, slug: String, pageSize: Int = 100): KernelFilesResponse {
@@ -82,7 +94,7 @@ class KaggleApi(
             .addQueryParameter("kernelSlug", slug)
             .addQueryParameter("pageSize", pageSize.toString())
             .build()
-        return json.decodeFromString(KernelFilesResponse.serializer(), get(url))
+        return KaggleResponses.parseKernelFiles(get(url))
     }
 
     suspend fun listOutput(owner: String, slug: String, pageSize: Int = 200): KernelOutputResponse {
@@ -91,7 +103,7 @@ class KaggleApi(
             .addQueryParameter("kernelSlug", slug)
             .addQueryParameter("pageSize", pageSize.toString())
             .build()
-        return json.decodeFromString(KernelOutputResponse.serializer(), get(url))
+        return KaggleResponses.parseKernelOutput(get(url))
     }
 
     suspend fun status(owner: String, slug: String): KernelStatusResponse {
@@ -99,7 +111,7 @@ class KaggleApi(
             .addQueryParameter("userName", owner)
             .addQueryParameter("kernelSlug", slug)
             .build()
-        return json.decodeFromString(KernelStatusResponse.serializer(), get(url))
+        return KaggleResponses.parseKernelStatus(get(url))
     }
 
     /** Cheapest call that validates stored credentials. */
@@ -113,7 +125,7 @@ class KaggleApi(
             .build()
         val body = get(url, candidate.authorizationHeader)
         return runCatching {
-            json.decodeFromString(KernelListResponse.serializer(), body).kernels.firstOrNull()?.ref.orEmpty()
+            KaggleResponses.parseKernelList(body).kernels.firstOrNull()?.ref.orEmpty()
         }.getOrDefault("")
     }
 
@@ -152,7 +164,12 @@ class KaggleApi(
     private fun Response.toException(): KaggleApiException {
         val body = body?.string().orEmpty()
         val message = runCatching {
-            (json.parseToJsonElement(body) as JsonObject)["message"]?.jsonPrimitive?.content
+            val root = json.parseToJsonElement(body)
+            when (root) {
+                is JsonObject -> (root["message"] ?: root["error"] ?: root["detail"])?.jsonPrimitive?.content
+                is kotlinx.serialization.json.JsonPrimitive -> root.content
+                else -> null
+            }
         }.getOrNull()
         val fallback = when (code) {
             401 -> "Kredensial Kaggle tidak valid atau sudah kedaluwarsa."

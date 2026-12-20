@@ -1,0 +1,297 @@
+package dev.kaggle.rocky.data
+
+import java.io.IOException
+import java.time.Instant
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+
+/**
+ * Tolerant parsers for the Kaggle kernels endpoints.
+ *
+ * Kaggle's gateway is not consistent about response envelopes: depending on the
+ * endpoint (and apparently the account / token), `kernels/list` may answer with a
+ * bare JSON array `[{...}]` or with `{"kernels":[...],"nextPageToken":"..."}`.
+ * The same applies to files/output. These helpers accept both shapes and are
+ * forgiving about field naming (camelCase vs snake_case) and primitive types.
+ */
+object KaggleResponses {
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+        coerceInputValues = true
+        explicitNulls = false
+    }
+
+    private val isoDate = Regex("^\\d{4}-\\d{2}-\\d{2}")
+
+    fun parseKernelList(body: String): KernelListResponse {
+        val root = parseRoot(body)
+        return when (root) {
+            is JsonArray -> KernelListResponse(kernels = root.mapNotNull { it.toKernelOrNull() })
+            is JsonObject -> {
+                val array = root.arr("kernels", "items", "data", "results")
+                KernelListResponse(
+                    kernels = array?.mapNotNull { it.toKernelOrNull() }.orEmpty(),
+                    nextPageToken = root.str("nextPageToken", "next_page_token", "nextPage", "next") ?: "",
+                )
+            }
+            else -> KernelListResponse()
+        }
+    }
+
+    fun parseKernelPull(body: String): KernelPullResponse {
+        val root = parseRoot(body)
+        val obj = root as? JsonObject
+            ?: throw IOException("Kaggle mengirim isi notebook dengan format yang tidak dikenali.")
+
+        val looksLikeNotebook = obj.containsKey("cells") || obj.containsKey("nbformat")
+        if (looksLikeNotebook) {
+            return KernelPullResponse(
+                metadata = null,
+                blob = KernelBlobDto(source = body.trim()),
+            )
+        }
+
+        val metaObj = obj.obj("metadata", "meta", "kernelMetadata", "kernel")
+        val metadata = metaObj?.toKernelMetadata()
+        val blobElement = obj["blob"]
+        val blobObj = blobElement as? JsonObject
+
+        val source = when {
+            blobElement is JsonPrimitive -> blobElement.contentOrNull()
+            blobObj != null -> sourceFrom(blobObj)
+            else -> sourceFrom(obj)
+        } ?: ""
+
+        val blob = if (blobElement != null || source.isNotBlank()) {
+            KernelBlobDto(
+                source = source,
+                language = blobObj?.str("language", "languageName", "kernelLanguage")
+                    ?: metadata?.language.orEmpty(),
+                kernelType = blobObj?.str("kernelType", "kernel_type", "type")
+                    ?: metadata?.kernelType.orEmpty(),
+                slug = blobObj?.str("slug", "kernelSlug", "kernel_slug")
+                    ?: metadata?.slug.orEmpty(),
+            )
+        } else {
+            null
+        }
+        return KernelPullResponse(metadata = metadata, blob = blob)
+    }
+
+    fun parseKernelFiles(body: String): KernelFilesResponse {
+        val root = parseRoot(body)
+        val array = when (root) {
+            is JsonArray -> root
+            is JsonObject -> root.arr("files", "items", "data", "results")
+            else -> null
+        }
+        val files = array?.mapNotNull { element ->
+            when (element) {
+                is JsonObject -> KernelFileDto(
+                    name = element.str("name", "fileName", "file_name", "filename", "path").orEmpty(),
+                    size = element.lng("size", "totalBytes", "total_bytes", "fileSize", "bytes") ?: 0L,
+                    creationDate = element.timestamp("creationDate", "creation_date", "createdAt", "lastModified")
+                        ?: element.str("creationDate", "creation_date", "createdAt"),
+                )
+                is JsonPrimitive -> KernelFileDto(name = element.contentOrNull().orEmpty())
+                else -> null
+            }?.takeIf { it.name.isNotBlank() }
+        }.orEmpty()
+        val token = (root as? JsonObject)?.str("nextPageToken", "next_page_token") ?: ""
+        return KernelFilesResponse(files = files, nextPageToken = token)
+    }
+
+    fun parseKernelOutput(body: String): KernelOutputResponse {
+        val root = parseRoot(body)
+        val array = when (root) {
+            is JsonArray -> root
+            is JsonObject -> root.arr("files", "items", "data", "outputFiles", "results")
+            else -> null
+        }
+        val files = array?.mapNotNull { element ->
+            val o = element as? JsonObject ?: return@mapNotNull null
+            KernelOutputFileDto(
+                fileName = o.str("fileName", "file_name", "filename", "name", "path").orEmpty(),
+                url = o.str("url", "downloadUrl", "download_url", "link", "signedUrl", "signed_url").orEmpty(),
+            )
+        }?.filter { it.fileName.isNotBlank() && it.url.isNotBlank() }.orEmpty()
+        val obj = root as? JsonObject
+        return KernelOutputResponse(
+            files = files,
+            log = obj?.str("log", "outputLog", "sessionLog"),
+            nextPageToken = obj?.str("nextPageToken", "next_page_token") ?: "",
+        )
+    }
+
+    fun parseKernelStatus(body: String): KernelStatusResponse {
+        val root = parseRoot(body)
+        return when (root) {
+            is JsonPrimitive -> KernelStatusResponse(status = root.contentOrNull().orEmpty())
+            is JsonObject -> KernelStatusResponse(
+                status = root.str("status", "state").orEmpty(),
+                failureMessage = root.str("failureMessage", "failure_message", "error", "message"),
+            )
+            else -> KernelStatusResponse()
+        }
+    }
+
+    // ---- helpers ----
+
+    private fun parseRoot(body: String): JsonElement? {
+        val cleaned = body.trim().trimStart('\uFEFF')
+        if (cleaned.isEmpty()) return null
+        return runCatching { json.parseToJsonElement(cleaned) }.getOrNull()
+    }
+
+    private fun sourceFrom(o: JsonObject): String? {
+        val value = o["source"] ?: o["code"] ?: o["content"] ?: return null
+        return when (value) {
+            is JsonNull -> null
+            is JsonPrimitive -> value.contentOrNull()
+            is JsonArray -> value.mapNotNull { (it as? JsonPrimitive)?.contentOrNull() }.joinToString("")
+            is JsonObject -> value.toString()
+        }
+    }
+
+    private fun JsonElement.toKernelOrNull(): KernelMetadataDto? {
+        val o = this as? JsonObject ?: return null
+        val kernel = o.toKernelMetadata()
+        return kernel.takeIf { it.ref.isNotBlank() || it.id != 0L || it.title.isNotBlank() }
+    }
+
+    private fun JsonObject.toKernelMetadata(): KernelMetadataDto {
+        val author = str("author", "ownerName", "owner_name", "owner", "userName", "username", "creatorName")
+            .orEmpty()
+        val slug = str("slug", "kernelSlug", "kernel_slug", "kernelName", "kernel_name", "name")
+            .orEmpty()
+        var ref = str("ref", "kernelRef", "kernel_ref", "fullRef", "full_ref").orEmpty().trim('/')
+        if (ref.isBlank() && author.isNotBlank() && slug.isNotBlank()) ref = "$author/$slug"
+        val finalAuthor = author.ifBlank { ref.substringBefore('/', "") }
+        val finalSlug = slug.ifBlank { ref.substringAfter('/', "") }
+
+        return KernelMetadataDto(
+            id = lng("id", "kernelId", "kernel_id", "idNo", "id_no") ?: 0L,
+            ref = ref,
+            title = str("title", "kernelTitle", "kernel_title")?.takeIf { it.isNotBlank() }
+                ?: finalSlug.ifBlank { ref },
+            author = finalAuthor,
+            slug = finalSlug,
+            lastRunTime = timestamp("lastRunTime", "last_run_time", "lastRun", "dateRun", "runTime", "updated"),
+            language = str("language", "languageName", "language_name", "kernelLanguage") ?: "python",
+            kernelType = str("kernelType", "kernel_type", "type") ?: "notebook",
+            isPrivate = bool("isPrivate", "is_private", "private") ?: false,
+            enableGpu = bool("enableGpu", "enable_gpu", "gpu", "isGpuEnabled") ?: false,
+            enableTpu = bool("enableTpu", "enable_tpu", "tpu", "isTpuEnabled") ?: false,
+            enableInternet = bool("enableInternet", "enable_internet", "internet") ?: false,
+            totalVotes = int("totalVotes", "total_votes", "voteCount", "vote_count", "votes") ?: 0,
+            currentVersionNumber = int(
+                "currentVersionNumber",
+                "current_version_number",
+                "versionNumber",
+                "version_number",
+                "currentVersion",
+                "version",
+            ) ?: 0,
+            dockerImage = str("dockerImage", "docker_image")?.takeIf { it.isNotBlank() },
+            machineShape = str("machineShape", "machine_shape", "accelerator")?.takeIf { it.isNotBlank() },
+            categoryIds = str("categoryIds", "category_ids", "keywords")?.takeIf { it.isNotBlank() },
+            datasetDataSources = str("datasetDataSources", "dataset_data_sources", "datasetSources"),
+            competitionDataSources = str("competitionDataSources", "competition_data_sources", "competitionSources"),
+            kernelDataSources = str("kernelDataSources", "kernel_data_sources", "kernelSources"),
+            modelDataSources = str("modelDataSources", "model_data_sources", "modelSources"),
+        )
+    }
+
+    private fun JsonObject.obj(vararg keys: String): JsonObject? {
+        for (key in keys) {
+            val value = this[key]
+            if (value is JsonObject) return value
+        }
+        return null
+    }
+
+    private fun JsonObject.arr(vararg keys: String): JsonArray? {
+        for (key in keys) {
+            val value = this[key]
+            if (value is JsonArray) return value
+        }
+        return null
+    }
+
+    private fun JsonObject.str(vararg keys: String): String? {
+        for (key in keys) {
+            val value = this[key] ?: continue
+            val text = when (value) {
+                is JsonNull -> null
+                is JsonPrimitive -> value.contentOrNull()
+                is JsonArray -> value.mapNotNull { (it as? JsonPrimitive)?.contentOrNull() }
+                    .joinToString(", ")
+                    .takeIf { it.isNotBlank() }
+                else -> null
+            }
+            if (!text.isNullOrBlank()) return text
+        }
+        return null
+    }
+
+    private fun JsonObject.timestamp(vararg keys: String): String? {
+        for (key in keys) {
+            when (val value = this[key]) {
+                null, is JsonNull -> continue
+                is JsonObject -> {
+                    // Protobuf Timestamp: {"seconds": 1700000000, "nanos": 0}
+                    val seconds = (value["seconds"] as? JsonPrimitive)?.contentOrNull()?.toLongOrNull()
+                    if (seconds != null && seconds > 0) return Instant.ofEpochSecond(seconds).toString()
+                }
+                is JsonPrimitive -> {
+                    val content = value.contentOrNull() ?: continue
+                    if (isoDate.containsMatchIn(content)) return content
+                    val number = content.toDoubleOrNull() ?: continue
+                    if (number <= 0.0) continue
+                    val millis = if (number > 100_000_000_000.0) number.toLong() else (number * 1000).toLong()
+                    return Instant.ofEpochMilli(millis).toString()
+                }
+                else -> Unit
+            }
+        }
+        return null
+    }
+
+    private fun JsonObject.lng(vararg keys: String): Long? {
+        for (key in keys) {
+            val value = this[key] as? JsonPrimitive ?: continue
+            if (value is JsonNull) continue
+            val content = value.contentOrNull() ?: continue
+            val parsed = content.toLongOrNull() ?: content.toDoubleOrNull()?.toLong()
+            if (parsed != null) return parsed
+        }
+        return null
+    }
+
+    private fun JsonObject.int(vararg keys: String): Int? = lng(*keys)?.toInt()
+
+    private fun JsonObject.bool(vararg keys: String): Boolean? {
+        for (key in keys) {
+            val value = this[key] as? JsonPrimitive ?: continue
+            if (value is JsonNull) continue
+            when (value.contentOrNull()?.lowercase()) {
+                "true", "1", "yes" -> return true
+                "false", "0", "no" -> return false
+            }
+        }
+        return null
+    }
+
+    /** `JsonPrimitive.content` returns "null" for JSON nulls; this normalises that to Kotlin null. */
+    private fun JsonPrimitive.contentOrNull(): String? {
+        if (this is JsonNull) return null
+        val text = content
+        return if (!isString && text == "null") null else text
+    }
+}

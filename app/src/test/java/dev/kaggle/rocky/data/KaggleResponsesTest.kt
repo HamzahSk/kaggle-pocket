@@ -1,0 +1,128 @@
+package dev.kaggle.rocky.data
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class KaggleResponsesTest {
+
+    @Test
+    fun `parses bare array list response as returned by legacy gateway`() {
+        val body = """
+            [
+              {"id":0,"ref":"goodpjw2008/sample-notebook","title":"Sample","author":"goodpjw2008",
+               "slug":"sample-notebook","lastRunTime":"2026-12-01T10:20:30.000Z","language":"python",
+               "kernelType":"notebook","totalVotes":12,"currentVersionNumber":3,"enableGpu":true,
+               "machineShape":"NvidiaTeslaT4","dockerImage":"gcr.io/kaggle-images/python"},
+              {"id":42,"ref":"azahdev/opencode","title":"opencode","author":"azahdev",
+               "language":"Python","kernelType":"notebook","totalVotes":1}
+            ]
+        """.trimIndent()
+
+        val parsed = KaggleResponses.parseKernelList(body)
+        assertEquals(2, parsed.kernels.size)
+        val first = parsed.kernels[0]
+        assertEquals("goodpjw2008/sample-notebook", first.ref)
+        assertEquals("goodpjw2008", first.owner)
+        assertEquals("sample-notebook", first.kernelSlug)
+        assertEquals("Sample", first.title)
+        assertEquals(12, first.totalVotes)
+        assertEquals(3, first.currentVersionNumber)
+        assertTrue(first.enableGpu)
+        assertEquals("NvidiaTeslaT4", first.machineShape)
+        assertEquals("2026-12-01T10:20:30.000Z", first.lastRunTime)
+        assertEquals("azahdev/opencode", parsed.kernels[1].ref)
+    }
+
+    @Test
+    fun `parses wrapped list response with next page token`() {
+        val body = """
+            {"kernels":[{"id":7,"ref":"owner/demo","title":"Demo","author":"owner","totalVotes":5}],
+             "nextPageToken":"abc"}
+        """.trimIndent()
+        val parsed = KaggleResponses.parseKernelList(body)
+        assertEquals("owner/demo", parsed.kernels.single().ref)
+        assertEquals("abc", parsed.nextPageToken)
+    }
+
+    @Test
+    fun `parses list entries with snake case aliases and missing author`() {
+        val body = """
+            [{"id":"9","ref":"someone/cool-nb","title":"Cool","language":"r","kernel_type":"script",
+              "total_votes":3,"current_version_number":2,"enable_gpu":"true","last_run_time":1765000000}]
+        """.trimIndent()
+        val kernel = KaggleResponses.parseKernelList(body).kernels.single()
+        assertEquals(9L, kernel.id)
+        assertEquals("someone", kernel.author)
+        assertEquals("cool-nb", kernel.kernelSlug)
+        assertEquals("r", kernel.language)
+        assertEquals("script", kernel.kernelType)
+        assertEquals(3, kernel.totalVotes)
+        assertEquals(2, kernel.currentVersionNumber)
+        assertTrue(kernel.enableGpu)
+        assertFalse(kernel.lastRunTime.isNullOrBlank())
+        assertTrue(kernel.lastRunTime!!.startsWith("2025-"))
+    }
+
+    @Test
+    fun `parses legacy pull response with blob and metadata`() {
+        val body = """
+            {"blob":{"source":"{\"nbformat\":4,\"cells\":[]}","language":"python","kernelType":"notebook","slug":"demo"},
+             "metadata":{"id":11,"ref":"owner/demo","title":"Demo NB","author":"owner","language":"python",
+                         "kernelType":"notebook","totalVotes":4,"currentVersionNumber":1}}
+        """.trimIndent()
+        val pull = KaggleResponses.parseKernelPull(body)
+        assertEquals("owner/demo", pull.metadata?.ref)
+        assertEquals("Demo NB", pull.metadata?.title)
+        assertEquals("python", pull.blob?.language)
+        assertTrue(pull.blob!!.source.contains("\"cells\""))
+    }
+
+    @Test
+    fun `parses pull response when source is a top level ipynb object`() {
+        val body = """{"nbformat":4,"nbformat_minor":5,"cells":[{"cell_type":"markdown","source":["# Hi"]}]}"""
+        val pull = KaggleResponses.parseKernelPull(body)
+        assertEquals(null, pull.metadata)
+        assertTrue(pull.blob!!.source.contains("# Hi"))
+    }
+
+    @Test
+    fun `parses bare array files and output responses`() {
+        val files = KaggleResponses.parseKernelFiles(
+            """[{"name":"submission.csv","size":1024,"creationDate":"2026-12-01T00:00:00Z"}]"""
+        )
+        assertEquals("submission.csv", files.files.single().name)
+        assertEquals(1024L, files.files.single().size)
+
+        val output = KaggleResponses.parseKernelOutput(
+            """[{"fileName":"submission.csv","url":"https://storage.googleapis.com/x?sig=1"}]"""
+        )
+        assertEquals("submission.csv", output.files.single().fileName)
+        assertEquals("https://storage.googleapis.com/x?sig=1", output.files.single().url)
+    }
+
+    @Test
+    fun `parses wrapped files and output responses`() {
+        val files = KaggleResponses.parseKernelFiles(
+            """{"files":[{"fileName":"model.pkl","size":"2048"}],"nextPageToken":"t"}"""
+        )
+        assertEquals("model.pkl", files.files.single().name)
+        assertEquals(2048L, files.files.single().size)
+        assertEquals("t", files.nextPageToken)
+
+        val output = KaggleResponses.parseKernelOutput(
+            """{"files":[{"file_name":"log.txt","url":"https://example.com/log"}],"log":"done"}"""
+        )
+        assertEquals("log.txt", output.files.single().fileName)
+        assertEquals("done", output.log)
+    }
+
+    @Test
+    fun `parses status response and tolerates junk`() {
+        val status = KaggleResponses.parseKernelStatus("""{"status":"complete","failureMessage":null}""")
+        assertEquals("complete", status.status)
+        assertTrue(KaggleResponses.parseKernelList("not json").kernels.isEmpty())
+        assertTrue(KaggleResponses.parseKernelFiles("").files.isEmpty())
+    }
+}
