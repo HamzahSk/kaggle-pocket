@@ -3,6 +3,7 @@ package dev.kaggle.rocky.ui.settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dev.kaggle.rocky.AppContainer
+import dev.kaggle.rocky.ui.editor.clearKaggleWebSession
 import dev.kaggle.rocky.ui.theme.ThemeMode
 import kotlinx.coroutines.launch
 
@@ -13,7 +14,10 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun logout() {
-        viewModelScope.launch { container.credentials.clear() }
+        viewModelScope.launch {
+            clearKaggleWebSession()
+            container.credentials.clear()
+        }
     }
 
     fun clearSaved() {

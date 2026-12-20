@@ -13,6 +13,7 @@ Rocky ada karena membuka notebook Kaggle di Chrome Android itu menyakitkan: hala
 ## Fitur
 
 - 🔎 **Jelajah & cari notebook** — trending, top vote, terbaru, baru dijalankan, atau cari berdasarkan kata kunci (`EDA`, `LLM`, `time series`, …).
+- ▶️ **Editor interaktif di dalam app** — halaman notebook Kaggle asli (`kaggle.com/code/<owner>/<slug>`) dibuka di WebView layar penuh: login sekali, start session, run cell / run all, buka panel Console dan ketik perintah, Save Version, upload file, dan unduh output — seperti di browser tanpa keluar dari Rocky. Sesi login web disimpan sebagai cookie dan dibersihkan saat logout.
 - 📖 **Pembaca notebook native** — sel markdown dirender (heading, bold/italic, link, list, blockquote, tabel, gambar), sel kode dengan highlight sintaks ringan, nomor eksekusi `In [n]`, dan tombol salin.
 - 🖼️ **Output ikut terbaca** — teks/stdout/stderr, gambar matplotlib/base64 dengan pinch-zoom, dan tabel HTML pandas dirender jadi tabel Compose asli.
 - 📥 **Output files** — daftar file output notebook (`kernels/files`) dan unduh ke `Downloads/Rocky` lewat link sementara dari `kernels/output`.
@@ -23,8 +24,8 @@ Rocky ada karena membuka notebook Kaggle di Chrome Android itu menyakitkan: hala
 
 ## Yang belum ada (sengaja, untuk versi 1)
 
-- Menjalankan atau mengedit notebook dari HP (tetap lewat tombol **Buka di Kaggle**).
-- Render plot interaktif / widget HTML (Plotly, ipywidgets) — butuh JavaScript; Rocky menampilkan tombol untuk membukanya di Kaggle.
+- Editor native tanpa WebView — menjalankan/mengedit notebook memakai halaman Kaggle asli di WebView (butuh login web Kaggle; API token tidak dipakai untuk editor web).
+- Render plot interaktif / widget HTML di pembaca native (Plotly, ipywidgets) — butuh JavaScript; Rocky menampilkan tombol untuk membukanya di editor interaktif.
 - Render LaTeX penuh — blok `$$…$$` ditampilkan sebagai teks monospace.
 
 ---
@@ -36,7 +37,8 @@ Rocky ada karena membuka notebook Kaggle di Chrome Android itu menyakitkan: hala
    - **API Token (disarankan)** — buka [kaggle.com/settings/api](https://www.kaggle.com/settings/api) → **Create New Token** → salin token `KGAT_…` → tempel di Rocky.
    - **Username + API Key (legacy)** — buat **Legacy API Key**, unduh `kaggle.json`, lalu isi username dan `key` di Rocky.
 3. Pilih mode login di layar awal, tekan **Hubungkan ke Kaggle**. Rocky memvalidasi kredensial dengan satu panggilan `kernels/list`.
-4. Mulai dari tab **Jelajah**. Ketuk notebook untuk membaca. Ikon bookmark = simpan offline; ikon bagikan = kirim link; ikon browser = buka di Kaggle.
+4. Mulai dari tab **Jelajah**. Ketuk notebook untuk membaca. Ikon bookmark = simpan offline; ikon bagikan = kirim link; ikon browser = buka di browser.
+5. Untuk menjalankan atau mengedit, ketuk tombol **Jalankan & edit di editor interaktif** (atau ikon ▶ di top bar). Di layar editor, login dengan akun Kaggle (email/password; sesi disimpan), lalu start session, run code, buka Console, Save Version, dsb. seperti di situs Kaggle.
 
 Kredensial disimpan terenkripsi di perangkat. Kalau token dicabut dari Kaggle, Rocky akan meminta login ulang.
 
@@ -103,6 +105,7 @@ app/src/main/java/dev/kaggle/rocky/
 │   ├── auth/AuthScreen.kt            # login token / username+key
 │   ├── home/                         # HomeScreen + HomeViewModel (search debounce, sort, paging)
 │   ├── notebook/                     # NotebookScreen + ViewModel + CellOutputs
+│   ├── editor/                       # NotebookEditorScreen.kt — WebView editor interaktif Kaggle
 │   ├── library/                      # notebook tersimpan & riwayat
 │   ├── settings/                     # akun, tema, penyimpanan, tentang
 │   ├── markdown/                     # parser + renderer Markdown ringan
@@ -117,7 +120,8 @@ Alur baca notebook: `kernels/list` → pilih kartu → `kernels/pull` → `Noteb
 ### Keputusan teknis singkat
 
 - **Tanpa library Markdown pihak ketiga** — parser sendiri (±250 baris) supaya tidak bergantung pada API eksperimental dan bisa menyesuaikan gaya sel notebook.
-- **Tanpa WebView untuk output** — gambar base64 didekode ke `Bitmap`, tabel HTML diubah jadi baris/kolom Compose. Output non-tabel menampilkan kartu "Buka di Kaggle".
+- **Tanpa WebView untuk output** — gambar base64 didekode ke `Bitmap`, tabel HTML diubah jadi baris/kolom Compose. Output non-tabel menampilkan kartu untuk membukanya di editor interaktif.
+- **Editor interaktif lewat WebView** — daripada meniru protokol session/Jupyter Kaggle yang tidak terdokumentasi, Rocky memuat halaman notebook Kaggle asli di WebView (JavaScript, DOM storage, cookie pihak ketiga, upload file, unduhan, popup, dan riwayat back). Sesi login web terpisah dari API token dan dihapus saat logout.
 - **Tanpa Room/Hilt** — penyimpanan offline cukup file JSON + `.ipynb` di `filesDir`; dependensi via service locator `Graph`.
 - **Tidak ada cleartext traffic** — `usesCleartextTraffic=false`, hanya HTTPS ke `www.kaggle.com`.
 

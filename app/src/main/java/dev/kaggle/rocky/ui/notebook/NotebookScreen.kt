@@ -27,10 +27,12 @@ import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.OpenInBrowser
 import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -86,6 +88,7 @@ fun NotebookScreen(
     owner: String,
     slug: String,
     onBack: () -> Unit,
+    onOpenEditor: () -> Unit,
 ) {
     val container = Graph.container
     val context = LocalContext.current
@@ -140,6 +143,13 @@ fun NotebookScreen(
                 },
                 actions = {
                     if (notebook != null) {
+                        IconButton(onClick = onOpenEditor) {
+                            Icon(
+                                imageVector = Icons.Outlined.PlayCircle,
+                                contentDescription = "Jalankan & edit di editor interaktif",
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
                         IconButton(onClick = vm::toggleSaved) {
                             Icon(
                                 imageVector = if (state.savedOffline) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
@@ -187,6 +197,7 @@ fun NotebookScreen(
                     notebook = notebook,
                     state = state,
                     onOpenWeb = { openUrl(context, notebook.webUrl) },
+                    onOpenEditor = onOpenEditor,
                     onDownload = vm::downloadOutput,
                 )
             }
@@ -206,6 +217,7 @@ private fun NotebookContent(
     notebook: Notebook,
     state: NotebookUiState,
     onOpenWeb: () -> Unit,
+    onOpenEditor: () -> Unit,
     onDownload: (KernelFileDto) -> Unit,
 ) {
     var tab by rememberSaveable(notebook.ref) { mutableStateOf(0) }
@@ -260,9 +272,9 @@ private fun NotebookContent(
         }
 
         when (tab) {
-            0 -> NotebookTab(notebook, state, onOpenWeb)
-            1 -> OutputTab(state, onDownload, onOpenWeb)
-            else -> InfoTab(notebook, onOpenWeb)
+            0 -> NotebookTab(notebook, state, onOpenEditor, onOpenWeb)
+            1 -> OutputTab(state, onDownload, onOpenEditor)
+            else -> InfoTab(notebook, onOpenEditor, onOpenWeb)
         }
     }
 }
@@ -271,6 +283,7 @@ private fun NotebookContent(
 private fun NotebookTab(
     notebook: Notebook,
     state: NotebookUiState,
+    onOpenEditor: () -> Unit,
     onOpenWeb: () -> Unit,
 ) {
     LazyColumn(
@@ -282,6 +295,21 @@ private fun NotebookTab(
             item(key = "offline") { OfflineBanner() }
         }
         item(key = "header") { NotebookHeader(notebook) }
+        item(key = "run-interactive") {
+            FilledTonalButton(
+                onClick = onOpenEditor,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.PlayCircle,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text("Jalankan & edit di editor interaktif")
+            }
+        }
 
         itemsIndexed(
             items = notebook.cells,
@@ -301,7 +329,7 @@ private fun NotebookTab(
                     )
                     CellOutputs(
                         outputs = cell.outputs,
-                        onOpenWeb = onOpenWeb,
+                        onOpenWeb = onOpenEditor,
                     )
                 }
 
@@ -329,7 +357,7 @@ private fun NotebookTab(
                 onClick = onOpenWeb,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text("Buka di Kaggle untuk menjalankan atau mengedit")
+                Text("Buka di browser")
             }
         }
     }
@@ -411,16 +439,16 @@ private fun OfflineBanner() {
 private fun OutputTab(
     state: NotebookUiState,
     onDownload: (KernelFileDto) -> Unit,
-    onOpenWeb: () -> Unit,
+    onOpenEditor: () -> Unit,
 ) {
     if (state.outputFiles.isEmpty()) {
         EmptyState(
             icon = Icons.Outlined.FolderOpen,
             title = "Belum ada file output",
-            subtitle = "Notebook ini tidak menghasilkan file, atau belum pernah dijalankan. Kamu tetap bisa membukanya di Kaggle.",
+            subtitle = "Notebook ini tidak menghasilkan file, atau belum pernah dijalankan. Kamu tetap bisa menjalankannya di editor interaktif.",
             modifier = Modifier.fillMaxSize(),
             action = {
-                TextButton(onClick = onOpenWeb) { Text("Buka di Kaggle") }
+                TextButton(onClick = onOpenEditor) { Text("Jalankan di editor") }
             },
         )
         return
@@ -490,7 +518,11 @@ private fun OutputTab(
 }
 
 @Composable
-private fun InfoTab(notebook: Notebook, onOpenWeb: () -> Unit) {
+private fun InfoTab(
+    notebook: Notebook,
+    onOpenEditor: () -> Unit,
+    onOpenWeb: () -> Unit,
+) {
     val machine = when {
         notebook.machineShape?.contains("gpu", ignoreCase = true) == true || notebook.gpu ->
             notebook.machineShape ?: "GPU"
@@ -524,6 +556,21 @@ private fun InfoTab(notebook: Notebook, onOpenWeb: () -> Unit) {
                 notebook.dockerImage?.takeIf { it.isNotBlank() }?.let { InfoRow("Docker image", it) }
             }
         }
+        item(key = "editor") {
+            FilledTonalButton(
+                onClick = onOpenEditor,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.PlayCircle,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text("Jalankan & edit di editor interaktif")
+            }
+        }
         item(key = "open") {
             OutlinedButton(
                 onClick = onOpenWeb,
@@ -536,12 +583,12 @@ private fun InfoTab(notebook: Notebook, onOpenWeb: () -> Unit) {
                     modifier = Modifier.size(18.dp),
                 )
                 Spacer(Modifier.width(8.dp))
-                Text("Buka di Kaggle")
+                Text("Buka di browser")
             }
         }
         item(key = "note") {
             Text(
-                text = "Isi notebook diambil dari Kaggle API /api/v1/kernels/pull lalu dirender di perangkat. Output gambar dan tabel berasal dari file .ipynb itu sendiri; output HTML interaktif tetap butuh Kaggle.",
+                text = "Isi notebook diambil dari Kaggle API /api/v1/kernels/pull lalu dirender di perangkat. Editor interaktif memuat halaman kaggle.com/code/<owner>/<slug> di dalam aplikasi (WebView) sehingga kamu bisa login, start session, run code, dan membuka console seperti di browser.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

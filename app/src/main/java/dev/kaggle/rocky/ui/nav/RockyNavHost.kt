@@ -26,6 +26,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import dev.kaggle.rocky.ui.editor.NotebookEditorScreen
 import dev.kaggle.rocky.ui.home.HomeScreen
 import dev.kaggle.rocky.ui.library.LibraryScreen
 import dev.kaggle.rocky.ui.notebook.NotebookScreen
@@ -37,8 +38,10 @@ object Routes {
     const val LIBRARY = "library"
     const val SETTINGS = "settings"
     const val NOTEBOOK = "notebook/{owner}/{slug}"
+    const val EDITOR = "editor/{owner}/{slug}"
 
     fun notebook(owner: String, slug: String): String = "notebook/$owner/$slug"
+    fun editor(owner: String, slug: String): String = "editor/$owner/$slug"
 }
 
 private data class TabItem(
@@ -133,6 +136,22 @@ fun RockyNavHost(
                 val owner = entry.arguments?.getString("owner").orEmpty()
                 val slug = entry.arguments?.getString("slug").orEmpty()
                 NotebookScreen(
+                    owner = owner,
+                    slug = slug,
+                    onBack = { navController.popBackStack() },
+                    onOpenEditor = { navController.navigate(Routes.editor(owner, slug)) },
+                )
+            }
+            composable(
+                route = Routes.EDITOR,
+                arguments = listOf(
+                    navArgument("owner") { type = NavType.StringType },
+                    navArgument("slug") { type = NavType.StringType },
+                ),
+            ) { entry ->
+                val owner = entry.arguments?.getString("owner").orEmpty()
+                val slug = entry.arguments?.getString("slug").orEmpty()
+                NotebookEditorScreen(
                     owner = owner,
                     slug = slug,
                     onBack = { navController.popBackStack() },

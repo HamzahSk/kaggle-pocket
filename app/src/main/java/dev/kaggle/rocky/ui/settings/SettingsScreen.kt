@@ -70,7 +70,7 @@ fun SettingsScreen() {
         AlertDialog(
             onDismissRequest = { confirmLogout = false },
             title = { Text("Keluar dari Kaggle?") },
-            text = { Text("Token atau API key akan dihapus dari perangkat ini. Notebook yang tersimpan offline tetap bisa dibaca.") },
+            text = { Text("Token atau API key dan sesi login editor web akan dihapus dari perangkat ini. Notebook yang tersimpan offline tetap bisa dibaca.") },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -292,7 +292,7 @@ fun SettingsScreen() {
 
             item(key = "disclaimer") {
                 Text(
-                    text = "Rocky bukan aplikasi resmi Kaggle. Rocky membaca notebook lewat API publik Kaggle (kernels/list, kernels/pull, kernels/files, kernels/output) dan tidak pernah mengirim kredensial ke server lain.",
+                    text = "Rocky bukan aplikasi resmi Kaggle. Rocky membaca notebook lewat API publik Kaggle (kernels/list, kernels/pull, kernels/files, kernels/output) dan tidak pernah mengirim kredensial ke server lain. Editor interaktif memuat halaman kaggle.com di WebView dengan sesi login terpisah yang disimpan sebagai cookie di perangkat.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 4.dp),
