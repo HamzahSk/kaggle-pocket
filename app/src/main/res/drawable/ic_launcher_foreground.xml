@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A simple notebook page with a terminal prompt: "rocky". -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#20BEFF"
+        android:pathData="M36,30 L72,30 A4,4 0 0 1 76,34 L76,74 A4,4 0 0 1 72,78 L36,78 A4,4 0 0 1 32,74 L32,34 A4,4 0 0 1 36,30 Z"
+        android:fillAlpha="0.16" />
+    <path
+        android:fillColor="#20BEFF"
+        android:pathData="M38,34 L70,34 A2,2 0 0 1 72,36 L72,72 A2,2 0 0 1 70,74 L38,74 A2,2 0 0 1 36,72 L36,36 A2,2 0 0 1 38,34 Z M38,38 L38,70 L70,70 L70,38 Z" />
+    <path
+        android:fillColor="#20BEFF"
+        android:pathData="M43,46 L49,52 L43,58 L45.5,60.5 L54,52 L45.5,43.5 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M57,58 L66,58 L66,61 L57,61 Z" />
+</vector>

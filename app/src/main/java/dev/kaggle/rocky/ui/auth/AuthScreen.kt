@@ -1,0 +1,293 @@
+package dev.kaggle.rocky.ui.auth
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import dev.kaggle.rocky.Graph
+import dev.kaggle.rocky.data.Credentials
+import dev.kaggle.rocky.data.KaggleApiException
+import dev.kaggle.rocky.util.openUrl
+import dev.kaggle.rocky.util.userMessage
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+
+private enum class AuthMode { Token, Basic }
+
+@Composable
+fun AuthScreen() {
+    val context = LocalContext.current
+    val container = Graph.container
+    val scope = rememberCoroutineScope()
+
+    var mode by rememberSaveable { mutableStateOf(AuthMode.Token) }
+    var token by rememberSaveable { mutableStateOf("") }
+    var username by rememberSaveable { mutableStateOf("") }
+    var key by rememberSaveable { mutableStateOf("") }
+    var tokenVisible by rememberSaveable { mutableStateOf(false) }
+    var keyVisible by rememberSaveable { mutableStateOf(false) }
+    var loading by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    fun submit() {
+        if (loading) return
+        val credentials = when (mode) {
+            AuthMode.Token -> {
+                if (token.isBlank()) {
+                    error = "Tempel API token Kaggle dulu ya."
+                    return
+                }
+                Credentials.Token(token.trim())
+            }
+
+            AuthMode.Basic -> {
+                if (username.isBlank() || key.isBlank()) {
+                    error = "Username dan API key harus diisi."
+                    return
+                }
+                Credentials.Basic(username.trim(), key.trim())
+            }
+        }
+        loading = true
+        error = null
+        scope.launch {
+            try {
+                // Validasi dulu, baru simpan; RootScreen otomatis pindah ke beranda
+                // begitu aliran kredensial mengeluarkan nilai.
+                container.api.verifyCredentials(credentials)
+                container.credentials.save(credentials)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                error = if (e is KaggleApiException && e.isAuthError) {
+                    "Kaggle menolak kredensial ini. Pastikan token/API key masih aktif."
+                } else {
+                    e.userMessage()
+                }
+                loading = false
+            }
+        }
+    }
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .systemBarsPadding()
+            .imePadding()
+    ) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 22.dp, vertical = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Spacer(Modifier.height(18.dp))
+            Box(
+                Modifier
+                    .size(64.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Terminal,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(34.dp),
+                )
+            }
+            Spacer(Modifier.height(14.dp))
+            Text(
+                text = "Rocky",
+                style = MaterialTheme.typography.displaySmall,
+                fontWeight = FontWeight.Bold,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Kaggle notebook, enak dibaca di HP",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(24.dp))
+
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(MaterialTheme.colorScheme.surface)
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(22.dp))
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("Masuk dengan akun Kaggle", style = MaterialTheme.typography.titleLarge)
+                Text(
+                    text = "Rocky mengambil notebook lewat API resmi Kaggle (kernels/pull) lalu merendernya di perangkat. Tanpa Chrome.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = mode == AuthMode.Token,
+                        onClick = { mode = AuthMode.Token; error = null },
+                        label = { Text("API Token") },
+                        modifier = Modifier.weight(1f),
+                    )
+                    FilterChip(
+                        selected = mode == AuthMode.Basic,
+                        onClick = { mode = AuthMode.Basic; error = null },
+                        label = { Text("Username + Key") },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                if (mode == AuthMode.Token) {
+                    OutlinedTextField(
+                        value = token,
+                        onValueChange = { token = it; error = null },
+                        label = { Text("Personal API Token") },
+                        placeholder = { Text("KGAT_…") },
+                        singleLine = true,
+                        visualTransformation = if (tokenVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { tokenVisible = !tokenVisible }) {
+                                Icon(
+                                    imageVector = if (tokenVisible) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                    contentDescription = if (tokenVisible) "Sembunyikan token" else "Tampilkan token",
+                                )
+                            }
+                        },
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            imeAction = ImeAction.Done,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        text = "Ambil token di kaggle.com → Settings → API → Create New Token.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.clickable { openUrl(context, "https://www.kaggle.com/settings/api") },
+                    )
+                } else {
+                    OutlinedTextField(
+                        value = username,
+                        onValueChange = { username = it; error = null },
+                        label = { Text("Username Kaggle") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = key,
+                        onValueChange = { key = it; error = null },
+                        label = { Text("API Key") },
+                        placeholder = { Text("dari kaggle.json") },
+                        singleLine = true,
+                        visualTransformation = if (keyVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { keyVisible = !keyVisible }) {
+                                Icon(
+                                    imageVector = if (keyVisible) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                    contentDescription = if (keyVisible) "Sembunyikan key" else "Tampilkan key",
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        text = "API key klasik ada di file kaggle.json (Create Legacy API Key).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                if (error != null) {
+                    Text(
+                        text = error.orEmpty(),
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+
+                Button(
+                    onClick = { submit() },
+                    enabled = !loading,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp),
+                ) {
+                    if (loading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            strokeWidth = 2.dp,
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text("Menghubungkan…")
+                    } else {
+                        Text("Hubungkan ke Kaggle", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(16.dp))
+            Text(
+                text = "Kredensial disimpan terenkripsi di perangkat (Android Keystore) dan hanya dikirim ke www.kaggle.com. Rocky bukan aplikasi resmi Kaggle.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(16.dp))
+        }
+    }
+}

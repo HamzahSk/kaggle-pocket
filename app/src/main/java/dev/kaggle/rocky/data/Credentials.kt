@@ -1,0 +1,148 @@
+package dev.kaggle.rocky.data
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+
+/**
+ * Kaggle accepts two kinds of credentials:
+ *  - a personal API token (`KGAT_...`) sent as `Authorization: Bearer ...`
+ *  - the legacy username + API key pair, sent as HTTP Basic auth.
+ */
+sealed interface Credentials {
+    data class Token(val token: String) : Credentials
+    data class Basic(val username: String, val key: String) : Credentials
+
+    val authorizationHeader: String
+        get() = when (this) {
+            is Token -> "Bearer $token"
+            is Basic -> "Basic " + Base64.encodeToString(
+                "$username:$key".toByteArray(Charsets.UTF_8),
+                Base64.NO_WRAP
+            )
+        }
+
+    val accountLabel: String
+        get() = when (this) {
+            is Token -> "API token"
+            is Basic -> username
+        }
+}
+
+private val Context.credentialDataStore by preferencesDataStore("rocky.credentials")
+
+class CredentialStore(private val context: Context) {
+
+    private object Keys {
+        val mode = stringPreferencesKey("mode")
+        val token = stringPreferencesKey("token")
+        val username = stringPreferencesKey("username")
+        val key = stringPreferencesKey("key")
+    }
+
+    val flow: Flow<Credentials?> = context.credentialDataStore.data.map { prefs ->
+        when (prefs[Keys.mode]) {
+            "token" -> prefs[Keys.token]?.let { SecretCrypto.decrypt(it) }?.let(Credentials::Token)
+            "basic" -> {
+                val user = prefs[Keys.username]?.let { SecretCrypto.decrypt(it) }
+                val key = prefs[Keys.key]?.let { SecretCrypto.decrypt(it) }
+                if (user != null && key != null) Credentials.Basic(user, key) else null
+            }
+            else -> null
+        }
+    }
+
+    suspend fun current(): Credentials? = flow.first()
+
+    suspend fun save(credentials: Credentials) {
+        context.credentialDataStore.edit { prefs ->
+            when (credentials) {
+                is Credentials.Token -> {
+                    prefs[Keys.mode] = "token"
+                    prefs[Keys.token] = SecretCrypto.encrypt(credentials.token)
+                    prefs.remove(Keys.username)
+                    prefs.remove(Keys.key)
+                }
+                is Credentials.Basic -> {
+                    prefs[Keys.mode] = "basic"
+                    prefs[Keys.username] = SecretCrypto.encrypt(credentials.username)
+                    prefs[Keys.key] = SecretCrypto.encrypt(credentials.key)
+                    prefs.remove(Keys.token)
+                }
+            }
+        }
+    }
+
+    suspend fun clear() {
+        context.credentialDataStore.edit { it.clear() }
+    }
+}
+
+/**
+ * Small AES/GCM helper backed by the Android Keystore. Keeps the Kaggle token out of
+ * plain-text preference files without pulling in an extra dependency.
+ */
+private object SecretCrypto {
+
+    private const val KEY_ALIAS = "rocky.credentials.key"
+    private const val TRANSFORMATION = "AES/GCM/NoPadding"
+    private const val IV_BYTES = 12
+    private const val TAG_BITS = 128
+
+    private fun keyStore(): KeyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+
+    private fun secretKey(): SecretKey {
+        val store = keyStore()
+        (store.getEntry(KEY_ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
+
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        generator.init(
+            KeyGenParameterSpec.Builder(
+                KEY_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build()
+        )
+        return generator.generateKey()
+    }
+
+    fun encrypt(plainText: String): String = runCatching {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, secretKey())
+        val encrypted = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
+        val payload = cipher.iv + encrypted
+        Base64.encodeToString(payload, Base64.NO_WRAP)
+    }.getOrElse {
+        // Keystore unavailable (some emulators / broken ROMs): fall back to plain storage
+        // rather than locking the user out.
+        "plain:" + Base64.encodeToString(plainText.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+    }
+
+    fun decrypt(encoded: String): String? = runCatching {
+        if (encoded.startsWith("plain:")) {
+            String(Base64.decode(encoded.removePrefix("plain:"), Base64.NO_WRAP), Charsets.UTF_8)
+        } else {
+            val payload = Base64.decode(encoded, Base64.NO_WRAP)
+            val iv = payload.copyOfRange(0, IV_BYTES)
+            val body = payload.copyOfRange(IV_BYTES, payload.size)
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(TAG_BITS, iv))
+            String(cipher.doFinal(body), Charsets.UTF_8)
+        }
+    }.getOrNull()
+}
