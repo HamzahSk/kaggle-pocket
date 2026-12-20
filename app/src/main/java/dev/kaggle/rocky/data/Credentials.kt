@@ -7,6 +7,7 @@ import android.util.Base64
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import java.net.URLDecoder
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -15,6 +16,49 @@ import javax.crypto.spec.GCMParameterSpec
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+
+/**
+ * Normalizes a pasted Kaggle Cookie header into a safe OkHttp header value and
+ * extracts a URL-decoded XSRF token for `X-XSRF-TOKEN`.
+ */
+object CookieParser {
+    private val prefixRegex = Regex("(?i)^cookie:\\s*")
+    private val controlRegex = Regex("[\\r\\n\\t]+")
+
+    fun parse(raw: String): Credentials.Cookie? {
+        val cleaned = raw
+            .trim()
+            .replace(prefixRegex, "")
+            .replace(controlRegex, "; ")
+
+        val pairs = cleaned
+            .split(';')
+            .map { it.trim().replace(prefixRegex, "").trim() }
+            .filter { part ->
+                val eq = part.indexOf('=')
+                eq > 0 && part.substring(0, eq).isNotBlank() && eq < part.length - 1
+            }
+
+        if (pairs.isEmpty()) return null
+        val hasKaggleId = pairs.any { it.startsWith("__Host-KAGGLEID=") }
+        if (!hasKaggleId) return null
+
+        val header = pairs.joinToString("; ")
+        val rawXsrf = pairs
+            .firstOrNull { it.startsWith("XSRF-TOKEN=") }
+            ?.substringAfter('=')
+            .orEmpty()
+        val decodedXsrf = decodeXsrf(rawXsrf)
+        return Credentials.Cookie(cookieHeader = header, xsrfToken = decodedXsrf)
+    }
+
+    fun decodeXsrf(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || !trimmed.contains('%')) return trimmed
+        return runCatching { URLDecoder.decode(trimmed, Charsets.UTF_8.name()) }
+            .getOrDefault(trimmed)
+    }
+}
 
 /**
  * Kaggle session cookies are the primary sign-in method. API-token and legacy

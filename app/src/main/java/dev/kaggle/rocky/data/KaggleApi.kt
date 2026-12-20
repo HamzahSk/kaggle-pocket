@@ -10,8 +10,10 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 
 class KaggleApiException(
@@ -124,10 +126,45 @@ class KaggleApi(
             .addQueryParameter("page", "1")
             .addQueryParameter("pageSize", "1")
             .build()
-        val body = get(url, candidate = candidate)
-        return runCatching {
-            KaggleResponses.parseKernelList(body).kernels.firstOrNull()?.ref.orEmpty()
-        }.getOrDefault("")
+        return try {
+            val body = get(url, candidate = candidate)
+            runCatching {
+                KaggleResponses.parseKernelList(body).kernels.firstOrNull()?.ref.orEmpty()
+            }.getOrDefault("")
+        } catch (e: KaggleApiException) {
+            // Browser session cookies may be rejected by /api/v1/kernels/list even when the
+            // Kaggle web session is valid; fall back to the authenticated web endpoint verified
+            // by our Chromium check (200 when signed in, 401 when expired/invalid).
+            if (candidate is Credentials.Cookie && e.isAuthError) {
+                verifyWebCookieSession(candidate)
+                ""
+            } else {
+                throw e
+            }
+        }
+    }
+
+    private suspend fun verifyWebCookieSession(cookie: Credentials.Cookie) {
+        val url = "https://www.kaggle.com/api/i/users.UsersService/GetCurrentUserTheme".toHttpUrl()
+        val xsrf = CookieParser.decodeXsrf(cookie.xsrfToken)
+        withContext(Dispatchers.IO) {
+            val body = "{}".toRequestBody("application/json".toMediaType())
+            val requestBuilder = Request.Builder()
+                .url(url)
+                .header("Accept", "application/json")
+                .header("Content-Type", "application/json")
+                .header("Origin", "https://www.kaggle.com")
+                .header("Referer", "https://www.kaggle.com/code")
+                .header("User-Agent", BROWSER_USER_AGENT)
+                .header("Cookie", cookie.cookieHeader)
+                .post(body)
+            if (xsrf.isNotBlank()) {
+                requestBuilder.header("X-XSRF-TOKEN", xsrf)
+            }
+            client.newCall(requestBuilder.build()).execute().use { response ->
+                if (!response.isSuccessful) throw response.toException()
+            }
+        }
     }
 
     private fun base(path: String): HttpUrl.Builder =
@@ -150,12 +187,12 @@ class KaggleApi(
                 .header("Accept", "application/json")
                 .header("Origin", "https://www.kaggle.com")
                 .header("Referer", "https://www.kaggle.com/")
-                .header("User-Agent", USER_AGENT)
+                .header("User-Agent", if (stored is Credentials.Cookie) BROWSER_USER_AGENT else USER_AGENT)
                 .get()
             auth?.let { requestBuilder.header("Authorization", it) }
             cookieHeader?.takeIf { it.isNotBlank() }?.let { requestBuilder.header("Cookie", it) }
             (stored as? Credentials.Cookie)?.xsrfToken?.takeIf { it.isNotBlank() }?.let {
-                requestBuilder.header("X-XSRF-TOKEN", it)
+                requestBuilder.header("X-XSRF-TOKEN", CookieParser.decodeXsrf(it))
             }
             val request = requestBuilder.build()
 
@@ -199,6 +236,9 @@ class KaggleApi(
 
     companion object {
         private const val USER_AGENT = "Rocky-Android/1.0 (Kaggle notebook reader)"
+        private const val BROWSER_USER_AGENT =
+            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
         fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(20, TimeUnit.SECONDS)
