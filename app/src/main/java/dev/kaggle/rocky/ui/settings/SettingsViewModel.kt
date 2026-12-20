@@ -2,7 +2,7 @@ package dev.kaggle.rocky.ui.settings
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import dev.kaggle.rocky.data.AppContainer
+import dev.kaggle.rocky.AppContainer
 import dev.kaggle.rocky.ui.theme.ThemeMode
 import kotlinx.coroutines.launch
 

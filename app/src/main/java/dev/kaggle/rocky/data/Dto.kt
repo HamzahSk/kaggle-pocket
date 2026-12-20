@@ -3,7 +3,7 @@ package dev.kaggle.rocky.data
 import kotlinx.serialization.Serializable
 
 /**
- * Wire models for the Kaggle public API (`/api/v1/kernels/*`).
+ * Wire models for the Kaggle public API (kernels endpoints under `/api/v1`).
  * Field names follow the camelCase JSON used by kaggle.com.
  */
 
