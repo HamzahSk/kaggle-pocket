@@ -9,6 +9,7 @@ import json
 import os
 import sys
 import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -185,7 +186,6 @@ def main() -> int:
                 ses_info["source_url_fetch_browser"] = res_src
 
                 # Also test plain Python urllib (same as OkHttp without Kaggle cookie!)
-                import urllib.request
                 try:
                     req_plain = urllib.request.Request(source_url, headers={"Accept": "*/*"})
                     with urllib.request.urlopen(req_plain, timeout=20) as r_plain:
