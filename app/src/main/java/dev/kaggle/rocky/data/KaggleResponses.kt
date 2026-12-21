@@ -141,6 +141,89 @@ object KaggleResponses {
         }
     }
 
+    /** Parses `POST /api/i/users.UsersService/GetCurrentUser` to obtain the numeric user ID. */
+    fun parseCurrentUserId(body: String): Long? {
+        val root = parseRoot(body) as? JsonObject ?: return null
+        return root.lng("id", "userId", "user_id")
+    }
+
+    /** Parses `POST /api/i/search.SearchContentService/ListSearchContent` documents into KernelMetadataDto. */
+    fun parseSearchContentList(body: String): KernelListResponse {
+        val root = parseRoot(body) as? JsonObject ?: return KernelListResponse()
+        val docs = root.arr("documents") ?: return KernelListResponse()
+        val kernels = docs.mapNotNull { el ->
+            val o = el as? JsonObject ?: return@mapNotNull null
+            val ownerObj = o.obj("ownerUser")
+            val enriched = o.obj("enrichedInfo")
+            val urlPath = enriched?.str("url").orEmpty().trim('/')
+            val urlParts = urlPath.split('/')
+            val author = ownerObj?.str("userName", "displayName")
+                ?: urlParts.getOrNull(1).takeIf { urlParts.firstOrNull() == "code" }
+                .orEmpty()
+            val slug = o.str("slug")
+                ?: urlParts.getOrNull(2).takeIf { urlParts.firstOrNull() == "code" }
+                .orEmpty()
+            val ref = if (author.isNotBlank() && slug.isNotBlank()) "$author/$slug" else ""
+            if (ref.isBlank() && slug.isBlank()) return@mapNotNull null
+            KernelMetadataDto(
+                id = o.lng("id") ?: 0L,
+                ref = ref,
+                title = o.str("title") ?: slug,
+                author = author,
+                slug = slug,
+                lastRunTime = o.timestamp("updateTime", "createTime"),
+                language = "python",
+                kernelType = "notebook",
+                isPrivate = o.bool("isPrivate") ?: false,
+                totalVotes = o.int("votes") ?: 0,
+            )
+        }
+        val nextToken = root.str("nextPageToken", "next_page_token") ?: ""
+        return KernelListResponse(kernels = kernels, nextPageToken = nextToken)
+    }
+
+    /** Parses `POST /api/i/kernels.KernelsService/GetKernelLandingPage` shelves into KernelMetadataDto. */
+    fun parseLandingPage(body: String): KernelListResponse {
+        val root = parseRoot(body) as? JsonObject ?: return KernelListResponse()
+        val shelves = root.arr("shelves") ?: return KernelListResponse()
+        val seen = LinkedHashSet<String>()
+        val result = mutableListOf<KernelMetadataDto>()
+        for (shelfEl in shelves) {
+            val shelf = shelfEl as? JsonObject ?: continue
+            val kernels = shelf.arr("kernels") ?: continue
+            for (kEl in kernels) {
+                val o = kEl as? JsonObject ?: continue
+                val authorObj = o.obj("author")
+                val scriptUrl = o.str("scriptUrl").orEmpty().trim('/')
+                val urlParts = scriptUrl.split('/')
+                val author = authorObj?.str("userName", "displayName")
+                    ?: urlParts.getOrNull(1).takeIf { urlParts.firstOrNull() == "code" }
+                    .orEmpty()
+                val slug = o.str("currentUrlSlug", "slug")
+                    ?: urlParts.getOrNull(2).takeIf { urlParts.firstOrNull() == "code" }
+                    .orEmpty()
+                val ref = if (author.isNotBlank() && slug.isNotBlank()) "$author/$slug" else ""
+                if (ref.isBlank() || !seen.add(ref)) continue
+                val isNotebook = o.bool("isNotebook") ?: true
+                result.add(
+                    KernelMetadataDto(
+                        id = o.lng("id") ?: 0L,
+                        ref = ref,
+                        title = o.str("title") ?: slug,
+                        author = author,
+                        slug = slug,
+                        lastRunTime = o.timestamp("lastRunTime", "scriptVersionDateCreated", "dateCreated"),
+                        language = (o.str("languageName", "aceLanguageName") ?: "python").lowercase(),
+                        kernelType = if (isNotebook) "notebook" else "script",
+                        totalVotes = o.int("totalVotes") ?: 0,
+                        categoryIds = o.str("categories"),
+                    )
+                )
+            }
+        }
+        return KernelListResponse(kernels = result)
+    }
+
     // ---- helpers ----
 
     private fun parseRoot(body: String): JsonElement? {

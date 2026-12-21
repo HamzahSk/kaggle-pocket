@@ -125,4 +125,79 @@ class KaggleResponsesTest {
         assertTrue(KaggleResponses.parseKernelList("not json").kernels.isEmpty())
         assertTrue(KaggleResponses.parseKernelFiles("").files.isEmpty())
     }
+
+    @Test
+    fun `parses internal ListSearchContent response`() {
+        val body = """
+            {
+              "documents": [
+                {
+                  "id": 42,
+                  "title": "My Private NB",
+                  "slug": "my-private-nb",
+                  "isPrivate": true,
+                  "votes": 7,
+                  "updateTime": "2026-12-20T01:02:03Z",
+                  "ownerUser": {"userName": "alice", "displayName": "Alice"},
+                  "enrichedInfo": {"url": "/code/alice/my-private-nb"}
+                }
+              ],
+              "totalDocuments": 1
+            }
+        """.trimIndent()
+        val parsed = KaggleResponses.parseSearchContentList(body)
+        assertEquals(1, parsed.kernels.size)
+        val item = parsed.kernels.single()
+        assertEquals("alice/my-private-nb", item.ref)
+        assertEquals("alice", item.owner)
+        assertEquals("my-private-nb", item.kernelSlug)
+        assertEquals("My Private NB", item.title)
+        assertTrue(item.isPrivate)
+        assertEquals(7, item.totalVotes)
+    }
+
+    @Test
+    fun `parses internal GetKernelLandingPage shelves and deduplicates`() {
+        val body = """
+            {
+              "shelves": [
+                {
+                  "label": "Trending",
+                  "kernels": [
+                    {
+                      "id": 10,
+                      "title": "Demo EDA",
+                      "currentUrlSlug": "demo-eda",
+                      "scriptUrl": "/code/bob/demo-eda",
+                      "languageName": "Python",
+                      "isNotebook": true,
+                      "totalVotes": 99,
+                      "lastRunTime": "2026-12-19T12:00:00Z",
+                      "author": {"userName": "bob", "displayName": "Bob"}
+                    },
+                    {
+                      "id": 10,
+                      "title": "Demo EDA",
+                      "currentUrlSlug": "demo-eda",
+                      "scriptUrl": "/code/bob/demo-eda",
+                      "author": {"userName": "bob"}
+                    }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsed = KaggleResponses.parseLandingPage(body)
+        assertEquals(1, parsed.kernels.size)
+        val item = parsed.kernels.single()
+        assertEquals("bob/demo-eda", item.ref)
+        assertEquals("python", item.language)
+        assertEquals("notebook", item.kernelType)
+        assertEquals(99, item.totalVotes)
+    }
+
+    @Test
+    fun `parses current user id`() {
+        assertEquals(12345L, KaggleResponses.parseCurrentUserId("""{"id":12345,"userName":"demo"}"""))
+    }
 }

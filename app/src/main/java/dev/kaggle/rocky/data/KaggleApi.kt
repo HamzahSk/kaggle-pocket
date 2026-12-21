@@ -7,7 +7,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.put
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
@@ -28,12 +32,10 @@ class NotAuthenticatedException : IOException("Belum login ke Kaggle")
 /**
  * Thin, dependency-light client for the Kaggle notebooks API.
  *
- * Endpoints (all require authentication):
- *  - GET /api/v1/kernels/list   -> browse / search notebooks
- *  - GET /api/v1/kernels/pull   -> notebook source (ipynb JSON) + metadata
- *  - GET /api/v1/kernels/files  -> output file names
- *  - GET /api/v1/kernels/output -> signed download URLs for output files + run log
- *  - GET /api/v1/kernels/status -> last run status
+ * - Token / Basic credentials use the official `/api/v1/kernels/*` REST endpoints.
+ * - Browser Cookie sessions use Kaggle's authenticated web endpoints (`/api/i/*`)
+ *   for listing/search/your-work/verification, while keeping `/api/v1/kernels/pull`
+ *   and `/api/v1/kernels/output` which accept session cookies + `X-XSRF-TOKEN`.
  */
 class KaggleApi(
     private val client: OkHttpClient,
@@ -47,6 +49,9 @@ class KaggleApi(
         explicitNulls = false
     }
 
+    @Volatile
+    private var cachedOwnerUserId: Long? = null
+
     suspend fun listKernels(
         query: String? = null,
         sortBy: String = "hotness",
@@ -56,6 +61,18 @@ class KaggleApi(
         language: String? = null,
         group: String? = null,
     ): KernelListResponse {
+        val stored = credentials.current() ?: throw NotAuthenticatedException()
+        if (stored is Credentials.Cookie) {
+            return listKernelsWithCookie(
+                cookie = stored,
+                query = query,
+                sortBy = sortBy,
+                page = page,
+                pageSize = pageSize,
+                language = language,
+                group = group,
+            )
+        }
         val url = base("kernels/list")
             .addQueryParameter("page", page.toString())
             .addQueryParameter("pageSize", pageSize.toString())
@@ -68,6 +85,71 @@ class KaggleApi(
             }
             .build()
         return KaggleResponses.parseKernelList(get(url))
+    }
+
+    private suspend fun listKernelsWithCookie(
+        cookie: Credentials.Cookie,
+        query: String?,
+        sortBy: String,
+        page: Int,
+        pageSize: Int,
+        language: String?,
+        group: String?,
+    ): KernelListResponse {
+        val isYourWork = group.equals("profile", ignoreCase = true)
+        if (isYourWork) {
+            val uid = resolveCurrentUserId(cookie)
+            val body = buildJsonObject {
+                put("pageSize", pageSize)
+                put("skip", ((page - 1).coerceAtLeast(0)) * pageSize)
+                put(
+                    "filters",
+                    buildJsonObject {
+                        put("query", query.orEmpty())
+                        put("documentTypes", buildJsonArray { add("KERNEL") })
+                        put("listType", "LIST_TYPE_YOUR_WORK")
+                        put("privacy", "ALL")
+                        if (uid != null && uid > 0) {
+                            put("ownerUserId", uid)
+                        }
+                    },
+                )
+            }
+            val raw = postInternal("search.SearchContentService/ListSearchContent", body.toString(), cookie)
+            return KaggleResponses.parseSearchContentList(raw)
+        }
+
+        // For the initial Trending view, pull curated shelves from GetKernelLandingPage
+        // (richer metadata: language, notebook/script, votes, lastRunTime).
+        val landingItems = if (query.isNullOrBlank() && page == 1 && sortBy == "hotness") {
+            runCatching {
+                val rawLanding = postInternal("kernels.KernelsService/GetKernelLandingPage", "{}", cookie)
+                KaggleResponses.parseLandingPage(rawLanding).kernels
+            }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+
+        val searchBody = buildJsonObject {
+            put("pageSize", pageSize)
+            put("skip", ((page - 1).coerceAtLeast(0)) * pageSize)
+            put(
+                "filters",
+                buildJsonObject {
+                    put("query", query.orEmpty())
+                    put("documentTypes", buildJsonArray { add("KERNEL") })
+                },
+            )
+        }
+        val rawSearch = postInternal("search.SearchContentService/ListSearchContent", searchBody.toString(), cookie)
+        val searchItems = KaggleResponses.parseSearchContentList(rawSearch).kernels
+        val merged = (landingItems + searchItems).distinctBy { it.ref }
+        val filtered = if (!language.isNullOrBlank() && landingItems.isNotEmpty()) {
+            merged.filter { it.language.equals(language, ignoreCase = true) }
+        } else {
+            merged
+        }
+        return KernelListResponse(kernels = filtered)
     }
 
     suspend fun pullKernel(owner: String, slug: String, version: Int? = null): KernelPullResponse {
@@ -97,7 +179,21 @@ class KaggleApi(
             .addQueryParameter("kernelSlug", slug)
             .addQueryParameter("pageSize", pageSize.toString())
             .build()
-        return KaggleResponses.parseKernelFiles(get(url))
+        return try {
+            KaggleResponses.parseKernelFiles(get(url))
+        } catch (e: KaggleApiException) {
+            // /api/v1/kernels/files rejects cookie-only sessions; derive file names from
+            // /api/v1/kernels/output which accepts session cookies + X-XSRF-TOKEN.
+            if (e.isAuthError && credentials.current() is Credentials.Cookie) {
+                val out = listOutput(owner, slug, pageSize)
+                KernelFilesResponse(
+                    files = out.files.map { KernelFileDto(name = it.fileName) },
+                    nextPageToken = out.nextPageToken,
+                )
+            } else {
+                throw e
+            }
+        }
     }
 
     suspend fun listOutput(owner: String, slug: String, pageSize: Int = 200): KernelOutputResponse {
@@ -122,33 +218,43 @@ class KaggleApi(
         verifyCredentials(credentials.current() ?: throw NotAuthenticatedException())
 
     suspend fun verifyCredentials(candidate: Credentials): String {
+        if (candidate is Credentials.Cookie) {
+            // Validate directly via Kaggle's authenticated web endpoints (200 when active,
+            // 401 when expired/invalid) and cache the numeric user ID for `Milik Saya`.
+            val themeBody = postInternal("users.UsersService/GetCurrentUserTheme", "{}", candidate)
+            runCatching {
+                val userBody = postInternal("users.UsersService/GetCurrentUser", "{}", candidate)
+                cachedOwnerUserId = KaggleResponses.parseCurrentUserId(userBody)
+            }
+            return if (themeBody.isNotBlank()) "session" else ""
+        }
         val url = base("kernels/list")
             .addQueryParameter("page", "1")
             .addQueryParameter("pageSize", "1")
             .build()
-        return try {
-            val body = get(url, candidate = candidate)
-            runCatching {
-                KaggleResponses.parseKernelList(body).kernels.firstOrNull()?.ref.orEmpty()
-            }.getOrDefault("")
-        } catch (e: KaggleApiException) {
-            // Browser session cookies may be rejected by /api/v1/kernels/list even when the
-            // Kaggle web session is valid; fall back to the authenticated web endpoint verified
-            // by our Chromium check (200 when signed in, 401 when expired/invalid).
-            if (candidate is Credentials.Cookie && e.isAuthError) {
-                verifyWebCookieSession(candidate)
-                ""
-            } else {
-                throw e
-            }
-        }
+        val body = get(url, candidate = candidate)
+        return runCatching {
+            KaggleResponses.parseKernelList(body).kernels.firstOrNull()?.ref.orEmpty()
+        }.getOrDefault("")
     }
 
-    private suspend fun verifyWebCookieSession(cookie: Credentials.Cookie) {
-        val url = "https://www.kaggle.com/api/i/users.UsersService/GetCurrentUserTheme".toHttpUrl()
+    private suspend fun resolveCurrentUserId(cookie: Credentials.Cookie): Long? {
+        cachedOwnerUserId?.let { return it }
+        return runCatching {
+            val userBody = postInternal("users.UsersService/GetCurrentUser", "{}", cookie)
+            KaggleResponses.parseCurrentUserId(userBody)?.also { cachedOwnerUserId = it }
+        }.getOrNull()
+    }
+
+    private suspend fun postInternal(
+        endpoint: String,
+        jsonBody: String,
+        cookie: Credentials.Cookie,
+    ): String {
+        val url = "https://www.kaggle.com/api/i/$endpoint".toHttpUrl()
         val xsrf = CookieParser.decodeXsrf(cookie.xsrfToken)
-        withContext(Dispatchers.IO) {
-            val body = "{}".toRequestBody("application/json".toMediaType())
+        return withContext(Dispatchers.IO) {
+            val body = jsonBody.toRequestBody(JSON_MEDIA_TYPE)
             val requestBuilder = Request.Builder()
                 .url(url)
                 .header("Accept", "application/json")
@@ -161,9 +267,22 @@ class KaggleApi(
             if (xsrf.isNotBlank()) {
                 requestBuilder.header("X-XSRF-TOKEN", xsrf)
             }
-            client.newCall(requestBuilder.build()).execute().use { response ->
-                if (!response.isSuccessful) throw response.toException()
+            val request = requestBuilder.build()
+            var lastError: IOException? = null
+            repeat(2) { attempt ->
+                try {
+                    client.newCall(request).execute().use { response ->
+                        if (response.isSuccessful) return@withContext response.body?.string().orEmpty()
+                        throw response.toException()
+                    }
+                } catch (e: KaggleApiException) {
+                    throw e
+                } catch (e: IOException) {
+                    lastError = e
+                    if (attempt == 0) Thread.sleep(600)
+                }
             }
+            throw lastError ?: IOException("Permintaan ke Kaggle gagal")
         }
     }
 
@@ -239,6 +358,7 @@ class KaggleApi(
         private const val BROWSER_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 " +
                 "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+        private val JSON_MEDIA_TYPE = "application/json".toMediaType()
 
         fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(20, TimeUnit.SECONDS)

@@ -38,4 +38,25 @@ class CookieParserTest {
         assertEquals("plain-token", CookieParser.decodeXsrf("plain-token"))
         assertEquals("bad%ZZvalue", CookieParser.decodeXsrf("bad%ZZvalue"))
     }
+
+    @Test
+    fun `extracts only cookie lines from pasted HTTP2 request headers`() {
+        val pasted = """
+            :method: POST
+            :authority: www.kaggle.com
+            sec-ch-ua: "Not=A?Brand";v="99", "Chromium";v="151"
+            x-xsrf-token: ignored
+            cookie: ka_sessionid=sess123
+            cookie: __Host-KAGGLEID=kid456
+            cookie: XSRF-TOKEN=tok%3D%3D
+            priority: u=1, i
+        """.trimIndent()
+        val parsed = CookieParser.parse(pasted)
+        assertNotNull(parsed)
+        assertEquals(
+            "ka_sessionid=sess123; __Host-KAGGLEID=kid456; XSRF-TOKEN=tok%3D%3D",
+            parsed!!.cookieHeader,
+        )
+        assertEquals("tok==", parsed.xsrfToken)
+    }
 }

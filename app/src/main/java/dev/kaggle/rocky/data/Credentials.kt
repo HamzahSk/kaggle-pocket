@@ -26,29 +26,37 @@ object CookieParser {
     private val controlRegex = Regex("[\\r\\n\\t]+")
 
     fun parse(raw: String): Credentials.Cookie? {
-        val cleaned = raw
-            .trim()
-            .replace(prefixRegex, "")
-            .replace(controlRegex, "; ")
+        val lines = raw.split(Regex("\\r?\\n"))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        if (lines.isEmpty()) return null
 
-        val pairs = cleaned
-            .split(';')
-            .map { it.trim().replace(prefixRegex, "").trim() }
-            .filter { part ->
-                val eq = part.indexOf('=')
-                eq > 0 && part.substring(0, eq).isNotBlank() && eq < part.length - 1
+        // If pasted directly from DevTools HTTP/2 headers (multiple lines with `cookie:`),
+        // extract ONLY lines beginning with `cookie:` so headers like `sec-ch-ua` are ignored.
+        val cookieLines = lines.filter { prefixRegex.containsMatchIn(it) }
+        val sourceChunks = if (cookieLines.isNotEmpty()) {
+            cookieLines.map { it.replace(prefixRegex, "").trim() }
+        } else {
+            listOf(raw.trim().replace(controlRegex, "; "))
+        }
+
+        val map = LinkedHashMap<String, String>()
+        for (chunk in sourceChunks) {
+            for (part in chunk.split(';')) {
+                val item = part.trim()
+                val eq = item.indexOf('=')
+                if (eq <= 0 || eq >= item.length - 1) continue
+                val name = item.substring(0, eq).trim()
+                val value = item.substring(eq + 1).trim()
+                if (name.isBlank() || value.isBlank() || name.contains(' ') || name.contains(':')) continue
+                map[name] = value
             }
+        }
 
-        if (pairs.isEmpty()) return null
-        val hasKaggleId = pairs.any { it.startsWith("__Host-KAGGLEID=") }
-        if (!hasKaggleId) return null
+        if (map.isEmpty() || !map.containsKey("__Host-KAGGLEID")) return null
 
-        val header = pairs.joinToString("; ")
-        val rawXsrf = pairs
-            .firstOrNull { it.startsWith("XSRF-TOKEN=") }
-            ?.substringAfter('=')
-            .orEmpty()
-        val decodedXsrf = decodeXsrf(rawXsrf)
+        val header = map.entries.joinToString("; ") { (k, v) -> "$k=$v" }
+        val decodedXsrf = decodeXsrf(map["XSRF-TOKEN"].orEmpty())
         return Credentials.Cookie(cookieHeader = header, xsrfToken = decodedXsrf)
     }
 
