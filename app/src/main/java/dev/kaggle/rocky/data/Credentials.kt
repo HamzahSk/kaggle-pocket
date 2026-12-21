@@ -31,13 +31,18 @@ object CookieParser {
             .filter { it.isNotEmpty() }
         if (lines.isEmpty()) return null
 
-        // If pasted directly from DevTools HTTP/2 headers (multiple lines with `cookie:`),
-        // extract ONLY lines beginning with `cookie:` so headers like `sec-ch-ua` are ignored.
+        // If pasted directly from DevTools HTTP/2 headers (multiple `cookie:` lines or
+        // other header lines such as `:method:` / `user-agent:`), extract ONLY lines
+        // beginning with `cookie:` so non-cookie headers like `sec-ch-ua` are ignored.
         val cookieLines = lines.filter { prefixRegex.containsMatchIn(it) }
-        val sourceChunks = if (cookieLines.isNotEmpty()) {
+        val nonCookieHeaderLines = lines.count { line ->
+            !prefixRegex.containsMatchIn(line) &&
+                (line.startsWith(':') || Regex("^[A-Za-z][A-Za-z0-9-]*:\\s").containsMatchIn(line))
+        }
+        val sourceChunks = if (cookieLines.size > 1 || (cookieLines.isNotEmpty() && nonCookieHeaderLines > 0)) {
             cookieLines.map { it.replace(prefixRegex, "").trim() }
         } else {
-            listOf(raw.trim().replace(controlRegex, "; "))
+            listOf(raw.trim().replace(prefixRegex, "").replace(controlRegex, "; "))
         }
 
         val map = LinkedHashMap<String, String>()
