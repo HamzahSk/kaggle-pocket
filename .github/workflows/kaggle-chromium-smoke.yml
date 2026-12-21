@@ -63,7 +63,7 @@ jobs:
         run: |
           set +e
           if [ "$KERNEL_REF" = "editor-probe" ]; then
-            python scripts/inspect_kaggle_editor.py > /tmp/inspect_out.log 2> /tmp/inspect_err.log
+            python scripts/probe_session_exec.py > /tmp/inspect_out.log 2> /tmp/inspect_err.log
           else
             python scripts/inspect_kaggle_structure.py > /tmp/inspect_out.log 2> /tmp/inspect_err.log
           fi
