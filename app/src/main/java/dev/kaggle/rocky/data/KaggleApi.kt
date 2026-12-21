@@ -4,6 +4,8 @@ import android.webkit.CookieManager
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -316,6 +318,198 @@ class KaggleApi(
                 throw e
             }
         }
+    }
+
+    /** Complete bundle loaded in the background for the native Jetpack Compose editor. */
+    data class EditorSessionBundle(
+        val metadata: KernelMetadataDto,
+        val draft: KaggleResponses.WebSessionDraft,
+        val rawSource: String,
+        val quota: KaggleResponses.AcceleratorQuotaInfo? = null,
+        val versions: List<KaggleResponses.KernelVersionItem> = emptyList(),
+        val viewModelStatus: String = "",
+    )
+
+    /**
+     * Loads notebook metadata, draft session, `.ipynb` source, accelerator quota, and
+     * version history concurrently via Kaggle's `/api/i/kernels.KernelsService` endpoints.
+     */
+    suspend fun loadEditorSession(owner: String, slug: String): EditorSessionBundle {
+        val cookie = requireCookieForEditor()
+        val rawKernel = postInternal(
+            "kernels.KernelsService/GetKernel",
+            buildJsonObject {
+                put("username", owner)
+                put("slug", slug)
+            }.toString(),
+            cookie,
+        )
+        val kernelMeta = KaggleResponses.parseKernel(rawKernel, owner, slug)
+            ?: throw IOException("Notebook tidak ditemukan.")
+        if (kernelMeta.id <= 0L) {
+            throw IOException("ID notebook tidak tersedia dari Kaggle.")
+        }
+
+        val rawSession = postInternal(
+            "kernels.KernelsService/GetOrCreateKernelSession",
+            buildJsonObject { put("kernelId", kernelMeta.id) }.toString(),
+            cookie,
+        )
+        val draft = KaggleResponses.parseKernelSession(rawSession)
+            ?: throw IOException("Sesi draft notebook tidak dapat dibaca.")
+
+        return coroutineScope {
+            val sourceDeferred = async {
+                val fromUrl = if (draft.sourceUrl.isNotBlank()) {
+                    runCatching { getExternal(draft.sourceUrl) }.getOrNull()
+                } else {
+                    null
+                }
+                fromUrl?.takeIf { it.isNotBlank() }
+                    ?: if (draft.sessionId > 0L) {
+                        runCatching { getKernelSessionSource(draft.sessionId, cookie) }.getOrNull()
+                    } else {
+                        null
+                    }
+                    ?: ""
+            }
+            val viewModelDeferred = async {
+                runCatching {
+                    val rawVm = postInternal(
+                        "kernels.LegacyKernelsService/GetKernelViewModel",
+                        buildJsonObject {
+                            put("authorUserName", owner)
+                            put("kernelSlug", slug)
+                            put("kernelVersionId", 0)
+                        }.toString(),
+                        cookie,
+                    )
+                    KaggleResponses.parseKernelViewModel(rawVm, owner, slug)
+                }.getOrNull()
+            }
+            val quotaDeferred = async {
+                runCatching { getAcceleratorQuota(cookie) }.getOrNull()
+            }
+            val versionsDeferred = async {
+                runCatching { listKernelVersions(kernelMeta.id, cookie) }.getOrDefault(emptyList())
+            }
+
+            val source = sourceDeferred.await()
+            val vm = viewModelDeferred.await()
+            val quota = quotaDeferred.await()
+            val versions = versionsDeferred.await()
+
+            val baseMeta = vm?.metadata ?: kernelMeta
+            val mergedMeta = baseMeta.copy(
+                id = baseMeta.id.takeIf { it > 0L } ?: kernelMeta.id,
+                ref = baseMeta.ref.ifBlank { "$owner/$slug" },
+                author = baseMeta.author.ifBlank { owner },
+                slug = baseMeta.slug.ifBlank { slug },
+                title = baseMeta.title.ifBlank { kernelMeta.title }.ifBlank { "$owner/$slug" },
+                language = baseMeta.language.ifBlank { draft.language }.ifBlank { "python" },
+                kernelType = baseMeta.kernelType.ifBlank { draft.kernelType }.ifBlank { "notebook" },
+                isPrivate = baseMeta.isPrivate || kernelMeta.isPrivate,
+                enableInternet = draft.isInternetEnabled,
+                enableGpu = draft.isGpuEnabled,
+                enableTpu = draft.accelerator.contains("TPU", ignoreCase = true),
+            )
+            EditorSessionBundle(
+                metadata = mergedMeta,
+                draft = draft,
+                rawSource = source,
+                quota = quota,
+                versions = versions,
+                viewModelStatus = vm?.status?.status.orEmpty(),
+            )
+        }
+    }
+
+    /** Saves edited `.ipynb` source and runtime settings directly to Kaggle's draft backend. */
+    suspend fun updateKernelDraft(
+        kernelId: Long,
+        sequence: Long,
+        source: String,
+        dockerImageVersionId: Long,
+        rawLanguage: String,
+        rawSourceType: String,
+        isInternetEnabled: Boolean,
+        accelerator: String,
+        isGpuEnabled: Boolean,
+    ): KaggleResponses.KernelDraftUpdateResult {
+        val cookie = requireCookieForEditor()
+        val body = buildJsonObject {
+            put("kernelId", kernelId)
+            put("sequence", sequence)
+            put(
+                "settings",
+                buildJsonObject {
+                    put("dataSources", buildJsonArray {})
+                    put("accelerator", accelerator)
+                    put("isInternetEnabled", isInternetEnabled)
+                    put("language", rawLanguage)
+                    put("sourceType", rawSourceType)
+                    if (dockerImageVersionId > 0L) {
+                        put("dockerImageVersionId", dockerImageVersionId)
+                    }
+                    put("isGpuEnabled", isGpuEnabled)
+                },
+            )
+            put("source", source)
+        }
+        val raw = postInternal("kernels.KernelsService/UpdateKernelDraft", body.toString(), cookie)
+        return KaggleResponses.parseDraftUpdateResult(raw)
+            ?: KaggleResponses.KernelDraftUpdateResult(sequence = sequence + 1L)
+    }
+
+    /** Cancels an active interactive kernel session in the background. */
+    suspend fun cancelKernelSession(sessionId: Long) {
+        val cookie = requireCookieForEditor()
+        val body = buildJsonObject { put("kernelSessionId", sessionId) }
+        postInternal("kernels.KernelsService/CancelKernelSession", body.toString(), cookie)
+    }
+
+    /** Refreshes GPU/TPU accelerator quota statistics. */
+    suspend fun getAcceleratorQuota(): KaggleResponses.AcceleratorQuotaInfo? {
+        val cookie = credentials.current() as? Credentials.Cookie ?: return null
+        return runCatching { getAcceleratorQuota(cookie) }.getOrNull()
+    }
+
+    /** Refreshes kernel version history. */
+    suspend fun listKernelVersions(kernelId: Long): List<KaggleResponses.KernelVersionItem> {
+        val cookie = credentials.current() as? Credentials.Cookie ?: return emptyList()
+        return runCatching { listKernelVersions(kernelId, cookie) }.getOrDefault(emptyList())
+    }
+
+    private suspend fun getAcceleratorQuota(cookie: Credentials.Cookie): KaggleResponses.AcceleratorQuotaInfo? {
+        val raw = postInternal("kernels.KernelsService/GetAcceleratorQuotaStatistics", "{}", cookie)
+        return KaggleResponses.parseAcceleratorQuota(raw)
+    }
+
+    private suspend fun listKernelVersions(
+        kernelId: Long,
+        cookie: Credentials.Cookie,
+    ): List<KaggleResponses.KernelVersionItem> {
+        val raw = postInternal(
+            "kernels.KernelsService/ListKernelVersions",
+            buildJsonObject { put("kernelId", kernelId) }.toString(),
+            cookie,
+        )
+        return KaggleResponses.parseKernelVersions(raw)
+    }
+
+    private suspend fun getKernelSessionSource(sessionId: Long, cookie: Credentials.Cookie): String {
+        return postInternal(
+            "kernels.KernelsService/GetKernelSessionSource",
+            buildJsonObject { put("kernelSessionId", sessionId) }.toString(),
+            cookie,
+        )
+    }
+
+    private suspend fun requireCookieForEditor(): Credentials.Cookie {
+        return credentials.current() as? Credentials.Cookie
+            ?: throw IOException(
+                "Editor native memerlukan login Cookie Kaggle. Masuk ulang lewat tab Cookie di layar login."
+            )
     }
 
     /** Cheapest call that validates stored credentials. */

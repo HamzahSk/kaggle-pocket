@@ -286,4 +286,48 @@ class KaggleResponsesTest {
         assertEquals("Titanic", vm?.metadata?.datasetDataSources)
         assertEquals("complete", vm?.status?.status)
     }
+
+    @Test
+    fun `parses accelerator quota statistics`() {
+        val body = """
+            {
+              "quotaRefreshTime": "2026-12-26T00:00:00Z",
+              "gpuQuota": {"timeUsed": "3600s", "totalTimeAllowed": "108000s", "timeReserved": "0s", "minimumTimeAllowed": "108000s"},
+              "tpuQuota": {"timeUsed": "0s", "totalTimeAllowed": "72000s", "timeReserved": "0s", "minimumTimeAllowed": "72000s"}
+            }
+        """.trimIndent()
+        val q = KaggleResponses.parseAcceleratorQuota(body)
+        assertEquals(3600L, q?.gpuQuota?.usedSeconds)
+        assertEquals(108000L, q?.gpuQuota?.totalSeconds)
+        assertEquals(0L, q?.tpuQuota?.usedSeconds)
+        assertEquals(72000L, q?.tpuQuota?.totalSeconds)
+    }
+
+    @Test
+    fun `parses kernel versions list and draft update result`() {
+        val versionsBody = """
+            {
+              "items": [
+                {
+                  "version": {"id": 11, "versionNumber": 2, "versionName": "Quick Run", "versionType": "QUICK", "linesTotal": 50, "linesInserted": 12},
+                  "run": {"status": "COMPLETE", "dateEvaluated": "2026-12-20T01:00:00Z", "runInfo": {"runTimeSeconds": 14.5}},
+                  "viewerUrl": "/code/alice/nb/versions/2"
+                }
+              ]
+            }
+        """.trimIndent()
+        val versions = KaggleResponses.parseKernelVersions(versionsBody)
+        assertEquals(1, versions.size)
+        assertEquals(2, versions[0].versionNumber)
+        assertEquals("complete", versions[0].status)
+        assertEquals(50, versions[0].linesTotal)
+        assertEquals(12, versions[0].linesInserted)
+
+        val updateBody = """{"sequence": 9, "kernelVersionId": 123, "newSettings": {"isInternetEnabled": true, "dockerImageVersionId": 456}}"""
+        val res = KaggleResponses.parseDraftUpdateResult(updateBody)
+        assertEquals(9L, res?.sequence)
+        assertEquals(123L, res?.kernelVersionId)
+        assertEquals(true, res?.isInternetEnabled)
+        assertEquals(456L, res?.dockerImageVersionId)
+    }
 }

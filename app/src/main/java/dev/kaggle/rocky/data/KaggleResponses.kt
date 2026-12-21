@@ -228,10 +228,58 @@ object KaggleResponses {
     data class WebSessionDraft(
         val sessionId: Long = 0L,
         val sessionStatus: String = "",
+        val sessionTimeoutSeconds: Int = 0,
+        val enableLsp: Boolean = false,
+        val sequence: Long = 0L,
+        val kernelVersionId: Long = 0L,
+        val blobId: Long = 0L,
+        val dockerImageVersionId: Long = 0L,
         val sourceUrl: String = "",
+        val rawSourceType: String = "EDITOR_TYPE_NOTEBOOK",
+        val rawLanguage: String = "LANGUAGE_PYTHON",
         val language: String = "python",
         val kernelType: String = "notebook",
         val isInternetEnabled: Boolean = false,
+        val accelerator: String = "ACCELERATOR_TYPE_NONE",
+        val isGpuEnabled: Boolean = false,
+    )
+
+    data class QuotaBucket(
+        val timeUsed: String = "0s",
+        val totalTimeAllowed: String = "",
+        val timeReserved: String = "0s",
+        val minimumTimeAllowed: String = "",
+    ) {
+        val usedSeconds: Long get() = parseDurationSeconds(timeUsed)
+        val totalSeconds: Long get() = parseDurationSeconds(totalTimeAllowed)
+        val fraction: Float
+            get() = if (totalSeconds > 0L) (usedSeconds.toFloat() / totalSeconds).coerceIn(0f, 1f) else 0f
+    }
+
+    data class AcceleratorQuotaInfo(
+        val quotaRefreshTime: String? = null,
+        val gpuQuota: QuotaBucket = QuotaBucket(),
+        val tpuQuota: QuotaBucket = QuotaBucket(),
+    )
+
+    data class KernelVersionItem(
+        val versionId: Long = 0L,
+        val versionNumber: Int = 0,
+        val versionName: String = "",
+        val versionType: String = "",
+        val status: String = "",
+        val dateEvaluated: String? = null,
+        val runTimeSeconds: Double? = null,
+        val linesTotal: Int = 0,
+        val linesInserted: Int = 0,
+        val viewerUrl: String? = null,
+    )
+
+    data class KernelDraftUpdateResult(
+        val sequence: Long = 0L,
+        val kernelVersionId: Long = 0L,
+        val isInternetEnabled: Boolean? = null,
+        val dockerImageVersionId: Long? = null,
     )
 
     /** Result of `POST /api/i/kernels.LegacyKernelsService/GetKernelViewModel`. */
@@ -272,27 +320,102 @@ object KaggleResponses {
         val draft = o.obj("draft")
         val blob = draft?.obj("blob")
         val settings = blob?.obj("settings")
-        val rawLang = settings?.str("language").orEmpty().lowercase()
+        val rawLangEnum = settings?.str("language").orEmpty().ifBlank { "LANGUAGE_PYTHON" }
+        val rawLang = rawLangEnum.lowercase()
         val lang = when {
             "python" in rawLang -> "python"
             rawLang == "r" || "language_r" in rawLang -> "r"
             rawLang.isNotBlank() -> rawLang.removePrefix("language_")
             else -> "python"
         }
-        val rawSourceType = settings?.str("sourceType").orEmpty().lowercase()
+        val rawSourceEnum = settings?.str("sourceType").orEmpty().ifBlank { "EDITOR_TYPE_NOTEBOOK" }
+        val rawSourceType = rawSourceEnum.lowercase()
         val kernelType = when {
             "script" in rawSourceType -> "script"
             else -> "notebook"
         }
+        val accel = settings?.str("accelerator").orEmpty().ifBlank { "ACCELERATOR_TYPE_NONE" }
+        val isGpu = settings?.bool("isGpuEnabled") ?: accel.contains("GPU", ignoreCase = true)
         val sourceUrl = blob?.str("sourceUrl").orEmpty()
         return WebSessionDraft(
             sessionId = o.lng("sessionId") ?: 0L,
             sessionStatus = o.str("sessionStatus").orEmpty(),
+            sessionTimeoutSeconds = o.int("sessionTimeoutSeconds") ?: 0,
+            enableLsp = o.bool("enableLsp") ?: false,
+            sequence = draft?.lng("sequence") ?: 0L,
+            kernelVersionId = draft?.lng("kernelVersionId") ?: 0L,
+            blobId = blob?.lng("id") ?: 0L,
+            dockerImageVersionId = settings?.lng("dockerImageVersionId") ?: 0L,
             sourceUrl = sourceUrl,
+            rawSourceType = rawSourceEnum,
+            rawLanguage = rawLangEnum,
             language = lang,
             kernelType = kernelType,
             isInternetEnabled = settings?.bool("isInternetEnabled") ?: false,
+            accelerator = accel,
+            isGpuEnabled = isGpu,
         )
+    }
+
+    /** Parses `POST /api/i/kernels.KernelsService/GetAcceleratorQuotaStatistics`. */
+    fun parseAcceleratorQuota(body: String): AcceleratorQuotaInfo? {
+        val o = parseRoot(body) as? JsonObject ?: return null
+        fun parseBucket(key: String): QuotaBucket {
+            val b = o.obj(key) ?: return QuotaBucket()
+            return QuotaBucket(
+                timeUsed = b.str("timeUsed") ?: "0s",
+                totalTimeAllowed = b.str("totalTimeAllowed").orEmpty(),
+                timeReserved = b.str("timeReserved") ?: "0s",
+                minimumTimeAllowed = b.str("minimumTimeAllowed").orEmpty(),
+            )
+        }
+        return AcceleratorQuotaInfo(
+            quotaRefreshTime = o.timestamp("quotaRefreshTime") ?: o.str("quotaRefreshTime"),
+            gpuQuota = parseBucket("gpuQuota"),
+            tpuQuota = parseBucket("tpuQuota"),
+        )
+    }
+
+    /** Parses `POST /api/i/kernels.KernelsService/ListKernelVersions`. */
+    fun parseKernelVersions(body: String): List<KernelVersionItem> {
+        val o = parseRoot(body) as? JsonObject ?: return emptyList()
+        val items = o.arr("items") ?: return emptyList()
+        return items.mapNotNull { el ->
+            val item = el as? JsonObject ?: return@mapNotNull null
+            val ver = item.obj("version")
+            val run = item.obj("run")
+            val runInfo = run?.obj("runInfo")
+            val runTime = (runInfo?.get("runTimeSeconds") as? JsonPrimitive)?.contentOrNull()?.toDoubleOrNull()
+            KernelVersionItem(
+                versionId = ver?.lng("id") ?: 0L,
+                versionNumber = ver?.int("versionNumber") ?: run?.int("kernelVersionNumber") ?: 0,
+                versionName = ver?.str("versionName").orEmpty(),
+                versionType = ver?.str("versionType") ?: run?.str("kernelVersionType").orEmpty(),
+                status = run?.str("status").orEmpty().lowercase(),
+                dateEvaluated = run?.timestamp("dateEvaluated", "dateCreated"),
+                runTimeSeconds = runTime,
+                linesTotal = ver?.int("linesTotal") ?: 0,
+                linesInserted = ver?.int("linesInserted") ?: 0,
+                viewerUrl = item.str("viewerUrl"),
+            )
+        }
+    }
+
+    /** Parses `POST /api/i/kernels.KernelsService/UpdateKernelDraft`. */
+    fun parseDraftUpdateResult(body: String): KernelDraftUpdateResult? {
+        val o = parseRoot(body) as? JsonObject ?: return null
+        val newSettings = o.obj("newSettings")
+        return KernelDraftUpdateResult(
+            sequence = o.lng("sequence") ?: 0L,
+            kernelVersionId = o.lng("kernelVersionId") ?: 0L,
+            isInternetEnabled = newSettings?.bool("isInternetEnabled"),
+            dockerImageVersionId = newSettings?.lng("dockerImageVersionId"),
+        )
+    }
+
+    private fun parseDurationSeconds(raw: String): Long {
+        val cleaned = raw.trim().removeSuffix("s")
+        return cleaned.toDoubleOrNull()?.toLong() ?: 0L
     }
 
     /** Parses `POST /api/i/kernels.LegacyKernelsService/GetKernelViewModel`. */

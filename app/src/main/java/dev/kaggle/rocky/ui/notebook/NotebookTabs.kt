@@ -574,7 +574,7 @@ internal fun SettingsTab(
         }
         item(key = "note") {
             Text(
-                text = "Semua tab utama (Notebook, Input, Output, Logs, Settings) dirender secara native di Jetpack Compose dari Kaggle API /api/v1. Editor interaktif berbasis WebView hanya dibuka ketika kamu ingin menjalankan sesi komputasi atau mengedit kode langsung di server Kaggle.",
+                text = "Semua tab utama (Notebook, Input, Output, Logs, Settings) dan editor notebook dirender 100% secara native di Jetpack Compose tanpa WebView. Request ke Kaggle (/api/i/kernels.KernelsService) berjalan di background untuk sinkronisasi draft, pengaturan akselerator, kuota, dan riwayat versi.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
