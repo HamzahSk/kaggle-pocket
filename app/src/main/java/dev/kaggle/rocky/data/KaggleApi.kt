@@ -32,8 +32,8 @@ class NotAuthenticatedException : IOException("Belum login ke Kaggle")
 /**
  * Thin, dependency-light client for the Kaggle notebooks API.
  *
- * - Token / Basic credentials use the official `/api/v1/kernels/*` REST endpoints.
- * - Browser Cookie sessions use Kaggle's authenticated web endpoints (`/api/i/*`)
+ * - Token / Basic credentials use the official `/api/v1/kernels/...` REST endpoints.
+ * - Browser Cookie sessions use Kaggle's authenticated web endpoints (`/api/i/...`)
  *   for listing/search/your-work/verification, while keeping `/api/v1/kernels/pull`
  *   and `/api/v1/kernels/output` which accept session cookies + `X-XSRF-TOKEN`.
  */
