@@ -86,9 +86,7 @@ fun NotebookEditorScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val pageUrl = remember(owner, slug) { "https://www.kaggle.com/code/$owner/$slug/edit" }
-    val storedCookieHeader = remember {
-        (Graph.container.credentials.current() as? Credentials.Cookie)?.cookieHeader.orEmpty()
-    }
+    var storedCookieHeader by remember { mutableStateOf("") }
     var desktopMode by remember { mutableStateOf(false) }
 
     val pendingFileCallback = remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
@@ -139,9 +137,6 @@ fun NotebookEditorScreen(
         CookieManager.getInstance().apply {
             setAcceptCookie(true)
             setAcceptThirdPartyCookies(webView, true)
-        }
-        if (storedCookieHeader.isNotBlank()) {
-            syncKaggleCookiesToWebView(storedCookieHeader)
         }
 
         webView.webViewClient = object : WebViewClient() {
@@ -265,10 +260,6 @@ fun NotebookEditorScreen(
             }
         }
 
-        if (webView.url == null) {
-            webView.loadUrl(pageUrl)
-        }
-
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> webView.onResume()
@@ -297,9 +288,19 @@ fun NotebookEditorScreen(
 
     BackHandler(enabled = canGoBack) { webView.goBack() }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(pageUrl) {
+        val cookieHeader = (Graph.container.credentials.current() as? Credentials.Cookie)
+            ?.cookieHeader
+            .orEmpty()
+        storedCookieHeader = cookieHeader
+        if (cookieHeader.isNotBlank()) {
+            syncKaggleCookiesToWebView(cookieHeader)
+        }
+        if (webView.url == null) {
+            webView.loadUrl(pageUrl)
+        }
         snackbarHostState.showSnackbar(
-            if (storedCookieHeader.isNotBlank()) {
+            if (cookieHeader.isNotBlank()) {
                 "Editor Jupyter Kaggle siap — tekan Run / Session untuk memulai komputasi."
             } else {
                 "Login ke Kaggle di halaman ini untuk start session & run code."
