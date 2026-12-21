@@ -55,7 +55,17 @@ jobs:
           fi
           echo "::notice title=cookie-source::$(cat "$GITHUB_OUTPUT")"
 
+      - name: Probe /api/v1 vs /api/i with session cookie (read-only)
+        if: inputs.kernel_ref == 'probe'
+        env:
+          KAGGLE_COOKIE: ${{ secrets.COOKIE || secrets.KAGGLE_COOKIE }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.sha }}
+        run: python scripts/probe_cookie_endpoints.py
+
       - name: Inspect Kaggle notebook website structure in headless Chromium
+        if: inputs.kernel_ref != 'probe'
         env:
           KERNEL_REF: ${{ inputs.kernel_ref }}
           KAGGLE_COOKIE: ${{ secrets.COOKIE || secrets.KAGGLE_COOKIE }}
