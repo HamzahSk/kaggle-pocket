@@ -4,6 +4,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -67,5 +68,31 @@ class JupyterClientTest {
         ) as JupyterExecutionEvent.ExecuteReply
         assertEquals("ok", replyEv.status)
         assertEquals(7, replyEv.executionCount)
+    }
+
+    @Test
+    fun `rejects static jupyterlab shell and bare root proxy urls`() {
+        assertFalse(JupyterMessageParser.isLiveProxyUrl("https://kkb-production.jupyter-proxy.kaggle.net"))
+        assertFalse(JupyterMessageParser.isLiveProxyUrl("https://kkb-production.jupyter-proxy.kaggle.net/"))
+        assertFalse(
+            JupyterMessageParser.isLiveProxyUrl(
+                "https://kkb-production.jupyter-proxy.kaggle.net/static/assets/jupyterlab-v4/jupyterlab-index-45f63c0b2ef691ba.html?lsp=true&session=jwt",
+            ),
+        )
+        assertFalse(
+            JupyterMessageParser.isLiveProxyUrl(
+                "https://kkb-production.jupyter-proxy.kaggle.net/api/events/subscribe",
+            ),
+        )
+        assertTrue(
+            JupyterMessageParser.isLiveProxyUrl(
+                "https://kkb-production.jupyter-proxy.kaggle.net/k/123456/tok/proxy/",
+            ),
+        )
+        assertTrue(
+            JupyterMessageParser.isLiveProxyUrl(
+                "https://kkb-production.jupyter-proxy.kaggle.net/k/123456/tok/proxy/api/kernels",
+            ),
+        )
     }
 }

@@ -165,8 +165,28 @@ class KaggleSessionBridge(
             (function() {
               if (window.__rockyBridgeInstalled) return;
               window.__rockyBridgeInstalled = true;
+              let lastProxyUrl = '';
               const emit = (obj) => {
                 try { window.RockyBridge.onEvent(JSON.stringify(obj)); } catch (e) {}
+              };
+              const isLiveProxy = (url) => {
+                if (typeof url !== 'string' || !url.startsWith('https://')) return false;
+                try {
+                  const u = new URL(url);
+                  if (!u.hostname.includes('jupyter-proxy')) return false;
+                  const p = u.pathname || '/';
+                  if (p.includes('/static/') || p.includes('jupyterlab-index') || p.includes('/api/events/subscribe')) return false;
+                  const base = p.split('/api/')[0].replace(/^\/+|\/+$/g, '');
+                  return base.length > 0;
+                } catch (e) {
+                  return false;
+                }
+              };
+              const emitProxyIfNew = (url) => {
+                if (!isLiveProxy(url)) return;
+                if (url === lastProxyUrl) return;
+                lastProxyUrl = url;
+                emit({type: 'proxyUrl', url});
               };
               const checkObj = (data) => {
                 if (!data || typeof data !== 'object') return;
@@ -175,31 +195,30 @@ class KaggleSessionBridge(
                 if (data.sessionStatus) emit({type: 'status', status: String(data.sessionStatus)});
                 if (data.status && typeof data.status === 'string') emit({type: 'status', status: data.status});
                 const proxy = data.jupyterProxyUrl || data.proxyUrl || data.sessionUrl;
-                if (typeof proxy === 'string' && proxy.startsWith('https://')) {
-                  emit({type: 'proxyUrl', url: proxy});
-                }
+                if (typeof proxy === 'string') emitProxyIfNew(proxy);
               };
               const origFetch = window.fetch;
               window.fetch = async function(...args) {
                 const url = typeof args[0] === 'string' ? args[0] : (args[0] && args[0].url) || '';
+                if (isLiveProxy(url) && url.includes('/api/')) {
+                  emitProxyIfNew(url.split('/api/')[0]);
+                }
                 const resp = await origFetch.apply(this, args);
                 if (/CreateKernelSession|GetOrCreateKernelSession|CancelKernelSession|ListKernelSessions/i.test(url)) {
                   resp.clone().json().then(checkObj).catch(() => {});
                 }
                 return resp;
               };
-              const scanIframes = () => {
-                document.querySelectorAll('iframe').forEach(f => {
-                  const src = f.src || '';
-                  if (src.includes('jupyter-proxy.kaggle.net') && src.startsWith('https://')) {
-                    emit({type: 'proxyUrl', url: src});
-                  }
-                });
-              };
-              setInterval(scanIframes, 2000);
-              scanIframes();
+              window.addEventListener('message', (ev) => {
+                try {
+                  const d = ev && ev.data;
+                  if (!d || typeof d !== 'object') return;
+                  const candidate = (d.params && d.params.proxyUrl) || d.proxyUrl || d.jupyterProxyUrl;
+                  if (typeof candidate === 'string') emitProxyIfNew(candidate);
+                } catch (e) {}
+              });
               emit({type: 'ready'});
-              emit({type: 'log', message: 'Bridge sesi siap di background.'});
+              emit({type: 'log', message: 'Bridge sesi siap (menunggu sesi VM Kaggle aktif).'});
             })();
         """.trimIndent()
 

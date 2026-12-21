@@ -9,6 +9,7 @@ import dev.kaggle.rocky.data.CredentialStore
 import dev.kaggle.rocky.data.Credentials
 import dev.kaggle.rocky.data.JupyterClient
 import dev.kaggle.rocky.data.JupyterExecutionEvent
+import dev.kaggle.rocky.data.JupyterMessageParser
 import dev.kaggle.rocky.data.KaggleApi
 import dev.kaggle.rocky.data.KaggleResponses
 import dev.kaggle.rocky.data.KernelConnectionState
@@ -94,6 +95,7 @@ class NotebookEditorViewModel(
     private val jupyter = JupyterClient(httpClient)
     private var keepaliveJob: Job? = null
     private var bridgeActions: BridgeActions? = null
+    private val failedProxyUrls = mutableSetOf<String>()
 
     private val _state = MutableStateFlow(EditorUiState())
     val state: StateFlow<EditorUiState> = _state.asStateFlow()
@@ -166,8 +168,10 @@ class NotebookEditorViewModel(
     }
 
     fun onBridgeProxyUrl(url: String) {
+        if (!JupyterMessageParser.isLiveProxyUrl(url)) return
         val currentUrl = _state.value.proxyUrl
         if (currentUrl == url && jupyter.isConnected) return
+        if (url in failedProxyUrls) return
         _state.update { it.copy(proxyUrl = url) }
         connectJupyter(url)
     }
@@ -179,6 +183,7 @@ class NotebookEditorViewModel(
             appendConsole(ConsoleEntryKind.System, "Menghubungkan ke kernel Jupyter ($kernelName)…")
             val result = jupyter.connect(proxyUrl, cookieHeader, kernelName)
             result.onSuccess { kid ->
+                failedProxyUrls.remove(proxyUrl)
                 _state.update {
                     it.copy(
                         jupyterKernelId = kid,
@@ -188,6 +193,7 @@ class NotebookEditorViewModel(
                 appendConsole(ConsoleEntryKind.System, "Terhubung ke kernel Jupyter (id: ${kid.take(8)}…)")
                 startKeepaliveLoop()
             }.onFailure { err ->
+                failedProxyUrls.add(proxyUrl)
                 _state.update { it.copy(kernelState = KernelConnectionState.Error) }
                 appendConsole(
                     ConsoleEntryKind.Error,
@@ -274,8 +280,9 @@ class NotebookEditorViewModel(
     }
 
     fun startSession() {
+        failedProxyUrls.clear()
         val proxy = _state.value.proxyUrl
-        if (proxy != null && !jupyter.isConnected) {
+        if (proxy != null && JupyterMessageParser.isLiveProxyUrl(proxy) && !jupyter.isConnected) {
             connectJupyter(proxy)
             return
         }

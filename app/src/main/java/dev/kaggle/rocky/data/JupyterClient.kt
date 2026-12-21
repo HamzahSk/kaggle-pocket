@@ -145,6 +145,24 @@ object JupyterMessageParser {
         return "$wsBase/api/kernels/$kernelId/channels?session_id=$clientSessionId"
     }
 
+    /**
+     * Rejects Kaggle's static JupyterLab shell URL (`/static/assets/jupyterlab-v4/...`)
+     * and the bare root proxy host (`https://kkb-production.jupyter-proxy.kaggle.net`),
+     * both of which return HTTP 404 on `/api/kernels`.
+     */
+    fun isLiveProxyUrl(rawUrl: String): Boolean {
+        val parsed = rawUrl.trim().toHttpUrlOrNull() ?: return false
+        if (parsed.scheme != "https" && parsed.scheme != "http") return false
+        val path = parsed.encodedPath
+        if (path.contains("/static/", ignoreCase = true)) return false
+        if (path.contains("jupyterlab-index", ignoreCase = true)) return false
+        if (path.contains("/api/events/subscribe", ignoreCase = true)) return false
+        val cleanBasePath = path
+            .substringBefore("/api/")
+            .trim('/')
+        return cleanBasePath.isNotBlank()
+    }
+
     fun parseEvent(rawJson: String): JupyterExecutionEvent? {
         val root = runCatching { json.parseToJsonElement(rawJson).jsonObject }.getOrNull() ?: return null
         val header = root["header"] as? JsonObject ?: return null
@@ -253,6 +271,9 @@ class JupyterClient(
         kernelName: String = "python3",
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
+            if (!JupyterMessageParser.isLiveProxyUrl(rawProxyUrl)) {
+                throw IOException("Sesi kernel Kaggle belum aktif (menunggu URL proxy sesi, bukan URL statis).")
+            }
             val base = normalizeProxyBase(rawProxyUrl)
             proxyBaseUrl = base
             authCookie = cookieHeader
