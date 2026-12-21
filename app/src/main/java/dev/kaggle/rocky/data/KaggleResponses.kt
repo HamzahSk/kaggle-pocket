@@ -224,6 +224,142 @@ object KaggleResponses {
         return KernelListResponse(kernels = result)
     }
 
+    /** Metadata extracted from `POST /api/i/kernels.KernelsService/GetOrCreateKernelSession`. */
+    data class WebSessionDraft(
+        val sessionId: Long = 0L,
+        val sessionStatus: String = "",
+        val sourceUrl: String = "",
+        val language: String = "python",
+        val kernelType: String = "notebook",
+        val isInternetEnabled: Boolean = false,
+    )
+
+    /** Result of `POST /api/i/kernels.LegacyKernelsService/GetKernelViewModel`. */
+    data class WebKernelViewModel(
+        val metadata: KernelMetadataDto,
+        val status: KernelStatusResponse,
+        val renderedOutputUrl: String? = null,
+        val dataSourceNames: List<String> = emptyList(),
+    )
+
+    /** Parses `POST /api/i/kernels.KernelsService/GetKernel` for owned/private notebooks. */
+    fun parseKernel(body: String, fallbackOwner: String = "", fallbackSlug: String = ""): KernelMetadataDto? {
+        val o = parseRoot(body) as? JsonObject ?: return null
+        val authorObj = o.obj("author")
+        val urlParts = o.str("url").orEmpty().trim('/').split('/')
+        val author = authorObj?.str("userName", "displayName")
+            ?: urlParts.getOrNull(1).takeIf { urlParts.firstOrNull() == "code" }
+            ?: fallbackOwner
+        val slug = o.str("slug", "currentUrlSlug")
+            ?: urlParts.getOrNull(2).takeIf { urlParts.firstOrNull() == "code" }
+            ?: fallbackSlug
+        val ref = if (author.isNotBlank() && slug.isNotBlank()) "$author/$slug" else ""
+        if (ref.isBlank() && (o.lng("id") ?: 0L) == 0L) return null
+        return KernelMetadataDto(
+            id = o.lng("id") ?: 0L,
+            ref = ref,
+            title = o.str("title") ?: slug.ifBlank { ref },
+            author = author,
+            slug = slug,
+            lastRunTime = o.timestamp("updatedTime", "lastRunTime"),
+            isPrivate = o.bool("isPrivate") ?: false,
+        )
+    }
+
+    /** Parses `POST /api/i/kernels.KernelsService/GetOrCreateKernelSession`. */
+    fun parseKernelSession(body: String): WebSessionDraft? {
+        val o = parseRoot(body) as? JsonObject ?: return null
+        val draft = o.obj("draft")
+        val blob = draft?.obj("blob")
+        val settings = blob?.obj("settings")
+        val rawLang = settings?.str("language").orEmpty().lowercase()
+        val lang = when {
+            "python" in rawLang -> "python"
+            rawLang == "r" || "language_r" in rawLang -> "r"
+            rawLang.isNotBlank() -> rawLang.removePrefix("language_")
+            else -> "python"
+        }
+        val rawSourceType = settings?.str("sourceType").orEmpty().lowercase()
+        val kernelType = when {
+            "script" in rawSourceType -> "script"
+            else -> "notebook"
+        }
+        val sourceUrl = blob?.str("sourceUrl").orEmpty()
+        return WebSessionDraft(
+            sessionId = o.lng("sessionId") ?: 0L,
+            sessionStatus = o.str("sessionStatus").orEmpty(),
+            sourceUrl = sourceUrl,
+            language = lang,
+            kernelType = kernelType,
+            isInternetEnabled = settings?.bool("isInternetEnabled") ?: false,
+        )
+    }
+
+    /** Parses `POST /api/i/kernels.LegacyKernelsService/GetKernelViewModel`. */
+    fun parseKernelViewModel(
+        body: String,
+        fallbackOwner: String = "",
+        fallbackSlug: String = "",
+    ): WebKernelViewModel? {
+        val root = parseRoot(body) as? JsonObject ?: return null
+        val kernelObj = root.obj("kernel") ?: return null
+        val runObj = root.obj("kernelRun")
+        val authorObj = root.obj("author") ?: kernelObj.obj("author")
+        val urlParts = kernelObj.str("url").orEmpty().trim('/').split('/')
+        val author = authorObj?.str("userName", "displayName")
+            ?: urlParts.getOrNull(1).takeIf { urlParts.firstOrNull() == "code" }
+            ?: fallbackOwner
+        val slug = kernelObj.str("slug", "currentUrlSlug")
+            ?: urlParts.getOrNull(2).takeIf { urlParts.firstOrNull() == "code" }
+            ?: fallbackSlug
+        val ref = if (author.isNotBlank() && slug.isNotBlank()) "$author/$slug" else ""
+        val rawLang = runObj?.str("language").orEmpty().lowercase()
+        val lang = when {
+            "python" in rawLang -> "python"
+            rawLang == "r" || "language_r" in rawLang -> "r"
+            rawLang.isNotBlank() -> rawLang.removePrefix("language_")
+            else -> "python"
+        }
+        val rawSourceType = runObj?.str("sourceType").orEmpty().lowercase()
+        val kernelType = if ("script" in rawSourceType) "script" else "notebook"
+        val dataSources = root.arr("renderableDataSources")
+            ?.mapNotNull { (it as? JsonObject)?.str("name") }
+            .orEmpty()
+        val runInfo = runObj?.obj("runInfo")
+        val dockerImage = runInfo?.str("dockerImageName")
+        val versionNum = root.int("currentVersionNumber")
+            ?: runObj?.int("kernelVersionNumber")
+            ?: 0
+        val voteBtn = root.obj("voteButton")
+        val meta = KernelMetadataDto(
+            id = kernelObj.lng("id") ?: 0L,
+            ref = ref,
+            title = kernelObj.str("title") ?: runObj?.str("title") ?: slug.ifBlank { ref },
+            author = author,
+            slug = slug,
+            lastRunTime = runObj?.timestamp("dateEvaluated", "dateCreated")
+                ?: kernelObj.timestamp("updatedTime"),
+            language = lang,
+            kernelType = kernelType,
+            isPrivate = kernelObj.bool("isPrivate") ?: false,
+            totalVotes = voteBtn?.int("medalVotes") ?: 0,
+            currentVersionNumber = versionNum,
+            dockerImage = dockerImage,
+            datasetDataSources = dataSources.takeIf { it.isNotEmpty() }?.joinToString(", "),
+        )
+        val rawStatus = runObj?.str("status").orEmpty().lowercase()
+        val status = KernelStatusResponse(
+            status = rawStatus,
+            failureMessage = null,
+        )
+        return WebKernelViewModel(
+            metadata = meta,
+            status = status,
+            renderedOutputUrl = runObj?.str("renderedOutputUrl"),
+            dataSourceNames = dataSources,
+        )
+    }
+
     // ---- helpers ----
 
     private fun parseRoot(body: String): JsonElement? {

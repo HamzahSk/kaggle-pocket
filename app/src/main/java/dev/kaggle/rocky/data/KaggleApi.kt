@@ -158,18 +158,95 @@ class KaggleApi(
             .addQueryParameter("kernelSlug", slug)
             .apply { version?.let { addQueryParameter("versionLabel", "V$it") } }
             .build()
-        val parsed = KaggleResponses.parseKernelPull(get(url))
-        val blob = parsed.blob
-        val meta = (parsed.metadata ?: KernelMetadataDto()).let { m ->
-            m.copy(
-                ref = m.ref.ifBlank { "$owner/$slug" },
-                author = m.author.ifBlank { owner },
-                slug = m.slug.ifBlank { slug },
-                title = m.title.ifBlank { m.ref.ifBlank { "$owner/$slug" } },
-                language = m.language.ifBlank { blob?.language.orEmpty() }.ifBlank { "python" },
-                kernelType = m.kernelType.ifBlank { blob?.kernelType.orEmpty() }.ifBlank { "notebook" },
-            )
+        val cookieCreds = credentials.current() as? Credentials.Cookie
+        return try {
+            val parsed = KaggleResponses.parseKernelPull(get(url))
+            val blob = parsed.blob
+            val meta = (parsed.metadata ?: KernelMetadataDto()).let { m ->
+                m.copy(
+                    ref = m.ref.ifBlank { "$owner/$slug" },
+                    author = m.author.ifBlank { owner },
+                    slug = m.slug.ifBlank { slug },
+                    title = m.title.ifBlank { m.ref.ifBlank { "$owner/$slug" } },
+                    language = m.language.ifBlank { blob?.language.orEmpty() }.ifBlank { "python" },
+                    kernelType = m.kernelType.ifBlank { blob?.kernelType.orEmpty() }.ifBlank { "notebook" },
+                )
+            }
+            KernelPullResponse(metadata = meta, blob = blob)
+        } catch (e: KaggleApiException) {
+            // Private owned notebooks return 403 "Permission 'kernels.get' was denied" on
+            // /api/v1/kernels/pull with cookie-only auth; load via Kaggle's web endpoints.
+            if (e.isAuthError && cookieCreds != null) {
+                pullKernelWithCookie(owner, slug, cookieCreds)
+            } else {
+                throw e
+            }
         }
+    }
+
+    private suspend fun pullKernelWithCookie(
+        owner: String,
+        slug: String,
+        cookie: Credentials.Cookie,
+    ): KernelPullResponse {
+        val getKernelBody = buildJsonObject {
+            put("username", owner)
+            put("slug", slug)
+        }
+        val rawKernel = postInternal("kernels.KernelsService/GetKernel", getKernelBody.toString(), cookie)
+        val kernelMeta = KaggleResponses.parseKernel(rawKernel, owner, slug)
+            ?: throw IOException("Notebook tidak ditemukan di sesi cookie.")
+        if (kernelMeta.id <= 0L) {
+            throw IOException("ID notebook tidak tersedia dari Kaggle.")
+        }
+
+        val sessionBody = buildJsonObject {
+            put("kernelId", kernelMeta.id)
+        }
+        val rawSession = postInternal(
+            "kernels.KernelsService/GetOrCreateKernelSession",
+            sessionBody.toString(),
+            cookie,
+        )
+        val draft = KaggleResponses.parseKernelSession(rawSession)
+            ?: throw IOException("Draft notebook tidak dapat dibaca.")
+        if (draft.sourceUrl.isBlank()) {
+            throw IOException("URL sumber notebook kosong. Coba buka di editor interaktif.")
+        }
+
+        val source = getExternal(draft.sourceUrl)
+        val viewModel = runCatching {
+            val vmBody = buildJsonObject {
+                put("authorUserName", owner)
+                put("kernelSlug", slug)
+                put("kernelVersionId", 0)
+            }
+            val rawVm = postInternal(
+                "kernels.LegacyKernelsService/GetKernelViewModel",
+                vmBody.toString(),
+                cookie,
+            )
+            KaggleResponses.parseKernelViewModel(rawVm, owner, slug)
+        }.getOrNull()
+
+        val baseMeta = viewModel?.metadata ?: kernelMeta
+        val meta = baseMeta.copy(
+            id = baseMeta.id.takeIf { it > 0L } ?: kernelMeta.id,
+            ref = baseMeta.ref.ifBlank { "$owner/$slug" },
+            author = baseMeta.author.ifBlank { owner },
+            slug = baseMeta.slug.ifBlank { slug },
+            title = baseMeta.title.ifBlank { kernelMeta.title }.ifBlank { "$owner/$slug" },
+            language = baseMeta.language.ifBlank { draft.language }.ifBlank { "python" },
+            kernelType = baseMeta.kernelType.ifBlank { draft.kernelType }.ifBlank { "notebook" },
+            isPrivate = baseMeta.isPrivate || kernelMeta.isPrivate,
+            enableInternet = draft.isInternetEnabled,
+        )
+        val blob = KernelBlobDto(
+            source = source,
+            language = meta.language,
+            kernelType = meta.kernelType,
+            slug = meta.slug,
+        )
         return KernelPullResponse(metadata = meta, blob = blob)
     }
 
@@ -183,7 +260,7 @@ class KaggleApi(
             KaggleResponses.parseKernelFiles(get(url))
         } catch (e: KaggleApiException) {
             // /api/v1/kernels/files rejects cookie-only sessions; derive file names from
-            // /api/v1/kernels/output which accepts session cookies + X-XSRF-TOKEN.
+            // /api/v1/kernels/output which accepts session cookies + X-XSRF-TOKEN for public notebooks.
             if (e.isAuthError && credentials.current() is Credentials.Cookie) {
                 val out = listOutput(owner, slug, pageSize)
                 KernelFilesResponse(
@@ -202,7 +279,15 @@ class KaggleApi(
             .addQueryParameter("kernelSlug", slug)
             .addQueryParameter("pageSize", pageSize.toString())
             .build()
-        return KaggleResponses.parseKernelOutput(get(url))
+        return try {
+            KaggleResponses.parseKernelOutput(get(url))
+        } catch (e: KaggleApiException) {
+            if (e.isAuthError && credentials.current() is Credentials.Cookie) {
+                KernelOutputResponse()
+            } else {
+                throw e
+            }
+        }
     }
 
     suspend fun status(owner: String, slug: String): KernelStatusResponse {
@@ -210,7 +295,27 @@ class KaggleApi(
             .addQueryParameter("userName", owner)
             .addQueryParameter("kernelSlug", slug)
             .build()
-        return KaggleResponses.parseKernelStatus(get(url))
+        val cookieCreds = credentials.current() as? Credentials.Cookie
+        return try {
+            KaggleResponses.parseKernelStatus(get(url))
+        } catch (e: KaggleApiException) {
+            if (e.isAuthError && cookieCreds != null) {
+                val vmBody = buildJsonObject {
+                    put("authorUserName", owner)
+                    put("kernelSlug", slug)
+                    put("kernelVersionId", 0)
+                }
+                val rawVm = postInternal(
+                    "kernels.LegacyKernelsService/GetKernelViewModel",
+                    vmBody.toString(),
+                    cookieCreds,
+                )
+                KaggleResponses.parseKernelViewModel(rawVm, owner, slug)?.status
+                    ?: KernelStatusResponse()
+            } else {
+                throw e
+            }
+        }
     }
 
     /** Cheapest call that validates stored credentials. */
@@ -283,6 +388,33 @@ class KaggleApi(
                 }
             }
             throw lastError ?: IOException("Permintaan ke Kaggle gagal")
+        }
+    }
+
+    /** Downloads pre-signed external URLs (e.g. GCS draft `.ipynb`) without Kaggle cookies. */
+    private suspend fun getExternal(rawUrl: String): String {
+        val url = rawUrl.toHttpUrl()
+        return withContext(Dispatchers.IO) {
+            val request = Request.Builder()
+                .url(url)
+                .header("Accept", "application/json, text/plain, */*")
+                .get()
+                .build()
+            var lastError: IOException? = null
+            repeat(2) { attempt ->
+                try {
+                    client.newCall(request).execute().use { response ->
+                        if (response.isSuccessful) return@withContext response.body?.string().orEmpty()
+                        throw response.toException()
+                    }
+                } catch (e: KaggleApiException) {
+                    throw e
+                } catch (e: IOException) {
+                    lastError = e
+                    if (attempt == 0) Thread.sleep(600)
+                }
+            }
+            throw lastError ?: IOException("Gagal mengunduh sumber notebook")
         }
     }
 

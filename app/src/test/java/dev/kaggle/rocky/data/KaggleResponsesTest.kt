@@ -200,4 +200,90 @@ class KaggleResponsesTest {
     fun `parses current user id`() {
         assertEquals(12345L, KaggleResponses.parseCurrentUserId("""{"id":12345,"userName":"demo"}"""))
     }
+
+    @Test
+    fun `parses internal GetKernel response`() {
+        val body = """
+            {
+              "id": 98765,
+              "title": "Private Experiment",
+              "slug": "private-experiment",
+              "url": "/code/alice/private-experiment",
+              "isPrivate": true,
+              "updatedTime": "2026-12-20T00:00:00Z",
+              "author": {"userName": "alice", "displayName": "Alice"}
+            }
+        """.trimIndent()
+        val parsed = KaggleResponses.parseKernel(body)
+        assertEquals(98765L, parsed?.id)
+        assertEquals("alice/private-experiment", parsed?.ref)
+        assertEquals("Private Experiment", parsed?.title)
+        assertTrue(parsed?.isPrivate == true)
+    }
+
+    @Test
+    fun `parses internal GetOrCreateKernelSession draft sourceUrl`() {
+        val body = """
+            {
+              "sessionId": 555,
+              "sessionStatus": "CANCEL_ACKNOWLEDGED",
+              "enableLsp": true,
+              "draft": {
+                "sequence": 1,
+                "kernelVersionId": 100,
+                "blob": {
+                  "id": 200,
+                  "sourceUrl": "https://storage.googleapis.com/example-bucket/draft.ipynb?sig=abc",
+                  "settings": {
+                    "sourceType": "EDITOR_TYPE_NOTEBOOK",
+                    "language": "LANGUAGE_PYTHON",
+                    "isInternetEnabled": true
+                  }
+                }
+              }
+            }
+        """.trimIndent()
+        val draft = KaggleResponses.parseKernelSession(body)
+        assertEquals(555L, draft?.sessionId)
+        assertEquals("https://storage.googleapis.com/example-bucket/draft.ipynb?sig=abc", draft?.sourceUrl)
+        assertEquals("python", draft?.language)
+        assertEquals("notebook", draft?.kernelType)
+        assertTrue(draft?.isInternetEnabled == true)
+    }
+
+    @Test
+    fun `parses internal GetKernelViewModel metadata and status`() {
+        val body = """
+            {
+              "kernel": {
+                "id": 777,
+                "title": "Owned NB",
+                "slug": "owned-nb",
+                "url": "/code/alice/owned-nb",
+                "isPrivate": true
+              },
+              "kernelRun": {
+                "status": "COMPLETE",
+                "sourceType": "EDITOR_TYPE_NOTEBOOK",
+                "language": "LANGUAGE_PYTHON",
+                "dateEvaluated": "2026-12-20T00:10:00Z",
+                "renderedOutputUrl": "https://www.kaggleusercontent.com/kf/1/tok/__results__.html",
+                "kernelVersionNumber": 3,
+                "runInfo": {"dockerImageName": "gcr.io/kaggle-images/python:latest"}
+              },
+              "author": {"userName": "alice", "displayName": "Alice"},
+              "renderableDataSources": [{"name": "Titanic"}],
+              "voteButton": {"medalVotes": 4},
+              "currentVersionNumber": 3
+            }
+        """.trimIndent()
+        val vm = KaggleResponses.parseKernelViewModel(body)
+        assertEquals("alice/owned-nb", vm?.metadata?.ref)
+        assertTrue(vm?.metadata?.isPrivate == true)
+        assertEquals("python", vm?.metadata?.language)
+        assertEquals(3, vm?.metadata?.currentVersionNumber)
+        assertEquals(4, vm?.metadata?.totalVotes)
+        assertEquals("Titanic", vm?.metadata?.datasetDataSources)
+        assertEquals("complete", vm?.status?.status)
+    }
 }

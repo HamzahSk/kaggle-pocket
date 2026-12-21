@@ -27,7 +27,9 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.DesktopWindows
 import androidx.compose.material.icons.outlined.OpenInBrowser
+import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -57,16 +59,19 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import dev.kaggle.rocky.Graph
+import dev.kaggle.rocky.data.Credentials
 import dev.kaggle.rocky.util.openUrl
 import kotlinx.coroutines.launch
 
 /**
- * Embeds the real Kaggle notebook editor (kaggle.com/code/<owner>/<slug>) in a WebView.
+ * Embeds the real Kaggle JupyterLab v4 editor (`kaggle.com/code/<owner>/<slug>/edit`) in a WebView.
  *
- * That page is a full Jupyter-style editor: starting a cloud session, running cells,
- * the console panel, Save Version, file uploads/downloads, etc. are handled by Kaggle's
- * own web app, so we keep the WebView as close to Chrome as possible and persist the
- * web login session with cookies.
+ * That page hosts Kaggle's live JupyterLab iframe (`kkb-production.jupyter-proxy.kaggle.net`)
+ * with interactive cloud sessions, starting/stopping CPU/GPU/TPU runtimes, running cells,
+ * terminal/console, Save Version, and file uploads/downloads. Cookies from `Credentials.Cookie`
+ * are synced into `CookieManager` before loading so cookie-authenticated users open straight
+ * into their live editor without re-logging in.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @OptIn(ExperimentalMaterial3Api::class)
@@ -80,7 +85,11 @@ fun NotebookEditorScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-    val pageUrl = remember(owner, slug) { "https://www.kaggle.com/code/$owner/$slug" }
+    val pageUrl = remember(owner, slug) { "https://www.kaggle.com/code/$owner/$slug/edit" }
+    val storedCookieHeader = remember {
+        (Graph.container.credentials.current() as? Credentials.Cookie)?.cookieHeader.orEmpty()
+    }
+    var desktopMode by remember { mutableStateOf(false) }
 
     val pendingFileCallback = remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
     val fileChooser = rememberLauncherForActivityResult(
@@ -94,6 +103,11 @@ fun NotebookEditorScreen(
     }
 
     val webView = remember(context) { WebView(context) }
+    val mobileUserAgent = remember(webView) {
+        webView.settings.userAgentString.orEmpty()
+            .replace("; wv)", ")")
+            .replace(" Version/4.0", "")
+    }
     var progress by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(true) }
     var canGoBack by remember { mutableStateOf(false) }
@@ -102,29 +116,32 @@ fun NotebookEditorScreen(
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
+            databaseEnabled = true
+            allowContentAccess = true
             useWideViewPort = true
             loadWithOverviewMode = true
             setSupportZoom(true)
-            builtInZoomControls = false
+            builtInZoomControls = true
             displayZoomControls = false
             mediaPlaybackRequiresUserGesture = false
             javaScriptCanOpenWindowsAutomatically = true
             setSupportMultipleWindows(true)
             cacheMode = WebSettings.LOAD_DEFAULT
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             safeBrowsingEnabled = true
             // Default WebView UA carries the "; wv" / "Version/4.0" markers that some
             // login providers (e.g. Google) reject. Present as regular Chrome Mobile.
-            val defaultUa = userAgentString.orEmpty()
-            if (defaultUa.isNotBlank()) {
-                userAgentString = defaultUa
-                    .replace("; wv)", ")")
-                    .replace(" Version/4.0", "")
+            if (mobileUserAgent.isNotBlank()) {
+                userAgentString = mobileUserAgent
             }
         }
 
         CookieManager.getInstance().apply {
             setAcceptCookie(true)
             setAcceptThirdPartyCookies(webView, true)
+        }
+        if (storedCookieHeader.isNotBlank()) {
+            syncKaggleCookiesToWebView(storedCookieHeader)
         }
 
         webView.webViewClient = object : WebViewClient() {
@@ -282,7 +299,11 @@ fun NotebookEditorScreen(
 
     LaunchedEffect(Unit) {
         snackbarHostState.showSnackbar(
-            "Login ke Kaggle di halaman ini untuk start session & run code."
+            if (storedCookieHeader.isNotBlank()) {
+                "Editor Jupyter Kaggle siap — tekan Run / Session untuk memulai komputasi."
+            } else {
+                "Login ke Kaggle di halaman ini untuk start session & run code."
+            }
         )
     }
 
@@ -300,7 +321,11 @@ fun NotebookEditorScreen(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = if (loading) "Memuat editor Kaggle…" else "Editor interaktif Kaggle",
+                            text = when {
+                                loading -> "Memuat editor Jupyter Kaggle…"
+                                desktopMode -> "Editor Jupyter Kaggle (Desktop)"
+                                else -> "Editor Jupyter Kaggle"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -317,6 +342,27 @@ fun NotebookEditorScreen(
                     }
                 },
                 actions = {
+                    IconButton(
+                        onClick = {
+                            val nextDesktop = !desktopMode
+                            desktopMode = nextDesktop
+                            webView.settings.userAgentString = if (nextDesktop) {
+                                DESKTOP_USER_AGENT
+                            } else {
+                                mobileUserAgent.ifBlank { null }
+                            }
+                            webView.reload()
+                        }
+                    ) {
+                        Icon(
+                            imageVector = if (desktopMode) {
+                                Icons.Outlined.PhoneAndroid
+                            } else {
+                                Icons.Outlined.DesktopWindows
+                            },
+                            contentDescription = if (desktopMode) "Mode mobile" else "Mode desktop",
+                        )
+                    }
                     IconButton(onClick = { webView.reload() }) {
                         Icon(
                             imageVector = Icons.Outlined.Refresh,
@@ -356,6 +402,33 @@ fun NotebookEditorScreen(
             }
         }
     }
+}
+
+private const val DESKTOP_USER_AGENT =
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 " +
+        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+/**
+ * Copies the stored cookie-header pairs into Android's WebView CookieManager so the
+ * embedded Kaggle JupyterLab v4 editor opens directly inside the authenticated session.
+ */
+fun syncKaggleCookiesToWebView(cookieHeader: String) {
+    val manager = CookieManager.getInstance()
+    cookieHeader.split(';').forEach { part ->
+        val trimmed = part.trim()
+        val eq = trimmed.indexOf('=')
+        if (eq <= 0) return@forEach
+        val name = trimmed.substring(0, eq).trim()
+        val value = trimmed.substring(eq + 1).trim()
+        if (name.isBlank()) return@forEach
+        if (name.startsWith("__Host-")) {
+            // RFC 6265bis: __Host- cookies must be host-only (no Domain attribute), Secure, Path=/
+            manager.setCookie("https://www.kaggle.com", "$name=$value; Path=/; Secure; SameSite=Lax")
+        } else {
+            manager.setCookie("https://www.kaggle.com", "$name=$value; Domain=.kaggle.com; Path=/; Secure")
+        }
+    }
+    manager.flush()
 }
 
 /** Clears the Kaggle web login stored by the embedded editor (used when logging out). */
