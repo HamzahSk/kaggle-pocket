@@ -168,6 +168,37 @@ fun HomeScreen(onOpenNotebook: (owner: String, slug: String) -> Unit) {
                         }
                     }
                 }
+                item(key = "filters") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        LanguageFilter.entries.forEach { lang ->
+                            FilterChip(
+                                selected = state.language == lang,
+                                onClick = { vm.onLanguageChange(lang) },
+                                label = { Text(lang.label) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.18f),
+                                    selectedLabelColor = MaterialTheme.colorScheme.secondary,
+                                ),
+                            )
+                        }
+                        listOf(AcceleratorFilter.Gpu, AcceleratorFilter.Tpu).forEach { acc ->
+                            FilterChip(
+                                selected = state.accelerator == acc,
+                                onClick = { vm.onAcceleratorChange(acc) },
+                                label = { Text(acc.label) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.18f),
+                                    selectedLabelColor = MaterialTheme.colorScheme.tertiary,
+                                ),
+                            )
+                        }
+                    }
+                }
                 item(key = "topics") {
                     Row(
                         modifier = Modifier
@@ -203,31 +234,42 @@ fun HomeScreen(onOpenNotebook: (owner: String, slug: String) -> Unit) {
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    } else if (state.accelerator != AcceleratorFilter.All) {
+                        Text(
+                            text = "${state.visibleNotebooks.size} dari ${state.notebooks.size}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
             }
 
+            val visible = state.visibleNotebooks
             val error = state.error
             if (error != null && state.notebooks.isEmpty()) {
                 item(key = "error") {
                     ErrorState(message = error, onRetry = vm::retry)
                 }
-            } else if (!state.loading && state.notebooks.isEmpty()) {
+            } else if (!state.loading && visible.isEmpty()) {
                 item(key = "empty") {
                     EmptyState(
                         icon = Icons.Outlined.SearchOff,
                         title = "Tidak ada notebook",
-                        subtitle = "Coba kata kunci lain atau hapus filter pencarian.",
+                        subtitle = if (state.accelerator != AcceleratorFilter.All) {
+                            "Tidak ada notebook ${state.accelerator.label} di halaman ini. Muat lebih banyak atau hapus filter."
+                        } else {
+                            "Coba kata kunci lain atau hapus filter pencarian."
+                        },
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
             }
 
             items(
-                count = state.notebooks.size,
-                key = { index -> state.notebooks[index].ref.ifBlank { "id-${state.notebooks[index].id}" } },
+                count = visible.size,
+                key = { index -> visible[index].ref.ifBlank { "id-${visible[index].id}" } },
             ) { index ->
-                val notebook = state.notebooks[index]
+                val notebook = visible[index]
                 NotebookCard(
                     notebook = notebook,
                     onClick = { onOpenNotebook(notebook.owner, notebook.kernelSlug) },

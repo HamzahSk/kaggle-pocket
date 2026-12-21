@@ -189,4 +189,82 @@ class NotebookParserTest {
         assertEquals("owner", notebook.owner)
         assertEquals("demo", notebook.slug)
     }
+
+    @Test
+    fun `parses kaggle input sources categories and privacy flag`() {
+        val notebook = NotebookParser.parse(
+            rawSource = sampleIpynb,
+            metadata = KernelMetadataDto(
+                ref = "owner/full",
+                title = "Full Structure",
+                author = "owner",
+                isPrivate = true,
+                categoryIds = "eda, nlp , eda",
+                datasetDataSources = "owner/ds-one, other/ds-two",
+                competitionDataSources = "titanic",
+                kernelDataSources = "alice/helper-nb",
+                modelDataSources = "google/gemma",
+            ),
+        )
+
+        assertTrue(notebook.isPrivate)
+        assertEquals(listOf("eda", "nlp"), notebook.categoryIds)
+        assertEquals(listOf("owner/ds-one", "other/ds-two"), notebook.datasetDataSources)
+        assertEquals(listOf("titanic"), notebook.competitionDataSources)
+        assertEquals(listOf("alice/helper-nb"), notebook.kernelDataSources)
+        assertEquals(listOf("google/gemma"), notebook.modelDataSources)
+        assertEquals(5, notebook.totalInputSources)
+        assertEquals(1, notebook.markdownCellCount)
+        assertEquals(5, notebook.totalOutputCount)
+    }
+
+    @Test
+    fun `marks execute_result outputs with isResult flag`() {
+        val cells = NotebookParser.parse(sampleIpynb).cells
+        val code1Outputs = cells[1].outputs
+        assertFalse(code1Outputs[0].isResult) // stream
+        assertTrue(code1Outputs[1].isResult)  // execute_result
+        val code2Output = cells[2].outputs.single()
+        assertFalse(code2Output.isResult)     // display_data
+    }
+
+    @Test
+    fun `extracts table of contents ignoring headings inside fenced code blocks`() {
+        val cells = listOf(
+            NotebookCell(
+                kind = CellKind.Markdown,
+                source = "# Intro\n\nParagraph\n\n```python\n# not a heading\n```\n\n## Setup ##",
+            ),
+            NotebookCell(kind = CellKind.Code, source = "# python comment"),
+            NotebookCell(kind = CellKind.Markdown, source = "### Results"),
+        )
+        val toc = NotebookParser.extractTableOfContents(cells)
+        assertEquals(
+            listOf(
+                TocEntry(cellIndex = 0, level = 1, title = "Intro"),
+                TocEntry(cellIndex = 0, level = 2, title = "Setup"),
+                TocEntry(cellIndex = 2, level = 3, title = "Results"),
+            ),
+            toc,
+        )
+    }
+
+    @Test
+    fun `saved notebook preserves input sources and categories offline`() {
+        val saved = SavedNotebook(
+            ref = "owner/demo",
+            title = "Offline Full",
+            author = "owner",
+            isPrivate = true,
+            categoryIds = listOf("cv"),
+            datasetDataSources = listOf("owner/data"),
+            competitionDataSources = listOf("comp-1"),
+            kernelDataSources = listOf("bob/nb"),
+            modelDataSources = listOf("meta/llama"),
+        )
+        val notebook = NotebookParser.parseSaved(sampleIpynb, saved)
+        assertTrue(notebook.isPrivate)
+        assertEquals(listOf("cv"), notebook.categoryIds)
+        assertEquals(4, notebook.totalInputSources)
+    }
 }

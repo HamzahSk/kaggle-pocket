@@ -44,6 +44,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -59,15 +60,28 @@ import kotlinx.coroutines.withContext
 fun CellOutputs(
     outputs: List<CellOutput>,
     onOpenWeb: () -> Unit,
+    executionCount: Int? = null,
     modifier: Modifier = Modifier,
 ) {
     if (outputs.isEmpty()) return
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         outputs.forEach { output ->
-            when (output) {
-                is CellOutput.Text -> TextOutput(output)
-                is CellOutput.Image -> ImageOutput(output.base64)
-                is CellOutput.Html -> HtmlOutput(output.html, onOpenWeb)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (output.isResult && executionCount != null) {
+                    Text(
+                        text = "Out [$executionCount]:",
+                        color = MaterialTheme.colorScheme.secondary,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(start = 4.dp),
+                    )
+                }
+                when (output) {
+                    is CellOutput.Text -> TextOutput(output)
+                    is CellOutput.Image -> ImageOutput(output.base64)
+                    is CellOutput.Html -> HtmlOutput(output.html, output.plain, onOpenWeb)
+                }
             }
         }
     }
@@ -80,7 +94,7 @@ private fun TextOutput(output: CellOutput.Text) {
         Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(if (output.isError) CodeColors.errorBackground else Color.White.copy(alpha = 0.05f))
+            .background(if (output.isError) CodeColors.errorBackground else CodeColors.background.copy(alpha = 0.72f))
             .horizontalScroll(rememberScrollState())
             .padding(10.dp)
     ) {
@@ -197,7 +211,7 @@ private fun ImagePreviewDialog(bitmap: Bitmap, onDismiss: () -> Unit) {
 }
 
 @Composable
-private fun HtmlOutput(html: String, onOpenWeb: () -> Unit) {
+private fun HtmlOutput(html: String, plain: String?, onOpenWeb: () -> Unit) {
     val parsed = remember(html) { HtmlTableParser.parse(html) }
     if (parsed != null && (parsed.header.isNotEmpty() || parsed.rows.isNotEmpty())) {
         DataTable(
@@ -206,36 +220,79 @@ private fun HtmlOutput(html: String, onOpenWeb: () -> Unit) {
             maxRows = 40,
             cellWidth = 112.dp,
         )
-    } else {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
-                .background(CodeColors.background)
-                .clickable { onOpenWeb() }
-                .padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.OpenInBrowser,
-                contentDescription = null,
-                tint = CodeColors.accent,
-                modifier = Modifier.size(20.dp),
+        return
+    }
+
+    val fallbackText = remember(html, plain) {
+        val cleaned = HtmlTableParser.clean(
+            html
+                .replace(Regex("(?is)<script[^>]*>.*?</script>"), "")
+                .replace(Regex("(?is)<style[^>]*>.*?</style>"), "")
+        )
+        val chosen = when {
+            cleaned.isNotBlank() && cleaned.length <= 4000 -> cleaned
+            !plain.isNullOrBlank() -> plain.trim()
+            else -> ""
+        }
+        chosen
+    }
+    val hasInteractiveScript = remember(html) {
+        html.contains("<script", ignoreCase = true) ||
+            html.contains("plotly", ignoreCase = true) ||
+            html.contains("bokeh", ignoreCase = true) ||
+            html.contains("vega", ignoreCase = true)
+    }
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(CodeColors.background)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (fallbackText.isNotBlank()) {
+            Text(
+                text = fallbackText,
+                color = CodeColors.text,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
+                maxLines = 18,
+                overflow = TextOverflow.Ellipsis,
             )
-            Column(Modifier.weight(1f).padding(start = 10.dp)) {
-                Text(
-                    text = "Output HTML / interaktif",
-                    color = CodeColors.text,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
+        }
+        if (hasInteractiveScript || fallbackText.isBlank()) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color.White.copy(alpha = 0.05f))
+                    .clickable { onOpenWeb() }
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.OpenInBrowser,
+                    contentDescription = null,
+                    tint = CodeColors.accent,
+                    modifier = Modifier.size(18.dp),
                 )
-                Text(
-                    text = "Plot atau widget ini perlu dibuka di Kaggle.",
-                    color = CodeColors.headerText,
-                    fontSize = 11.sp,
-                )
+                Column(Modifier.weight(1f).padding(start = 8.dp)) {
+                    Text(
+                        text = if (hasInteractiveScript) "Output interaktif (JS / Plot)" else "Output HTML",
+                        color = CodeColors.text,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Text(
+                        text = "Buka di editor interaktif untuk tampilan penuh.",
+                        color = CodeColors.headerText,
+                        fontSize = 11.sp,
+                    )
+                }
+                Text("Buka", color = CodeColors.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             }
-            Text("Buka", color = CodeColors.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         }
     }
 }

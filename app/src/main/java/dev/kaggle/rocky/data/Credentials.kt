@@ -7,6 +7,7 @@ import android.util.Base64
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import java.net.URLDecoder
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -15,6 +16,62 @@ import javax.crypto.spec.GCMParameterSpec
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+
+/**
+ * Normalizes a pasted Kaggle Cookie header into a safe OkHttp header value and
+ * extracts a URL-decoded XSRF token for `X-XSRF-TOKEN`.
+ */
+object CookieParser {
+    private val prefixRegex = Regex("(?i)^cookie:\\s*")
+    private val controlRegex = Regex("[\\r\\n\\t]+")
+
+    fun parse(raw: String): Credentials.Cookie? {
+        val lines = raw.split(Regex("\\r?\\n"))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        if (lines.isEmpty()) return null
+
+        // If pasted directly from DevTools HTTP/2 headers (multiple `cookie:` lines or
+        // other header lines such as `:method:` / `user-agent:`), extract ONLY lines
+        // beginning with `cookie:` so non-cookie headers like `sec-ch-ua` are ignored.
+        val cookieLines = lines.filter { prefixRegex.containsMatchIn(it) }
+        val nonCookieHeaderLines = lines.count { line ->
+            !prefixRegex.containsMatchIn(line) &&
+                (line.startsWith(':') || Regex("^[A-Za-z][A-Za-z0-9-]*:\\s").containsMatchIn(line))
+        }
+        val sourceChunks = if (cookieLines.size > 1 || (cookieLines.isNotEmpty() && nonCookieHeaderLines > 0)) {
+            cookieLines.map { it.replace(prefixRegex, "").trim() }
+        } else {
+            listOf(raw.trim().replace(prefixRegex, "").replace(controlRegex, "; "))
+        }
+
+        val map = LinkedHashMap<String, String>()
+        for (chunk in sourceChunks) {
+            for (part in chunk.split(';')) {
+                val item = part.trim()
+                val eq = item.indexOf('=')
+                if (eq <= 0 || eq >= item.length - 1) continue
+                val name = item.substring(0, eq).trim()
+                val value = item.substring(eq + 1).trim()
+                if (name.isBlank() || value.isBlank() || name.contains(' ') || name.contains(':')) continue
+                map[name] = value
+            }
+        }
+
+        if (map.isEmpty() || !map.containsKey("__Host-KAGGLEID")) return null
+
+        val header = map.entries.joinToString("; ") { (k, v) -> "$k=$v" }
+        val decodedXsrf = decodeXsrf(map["XSRF-TOKEN"].orEmpty())
+        return Credentials.Cookie(cookieHeader = header, xsrfToken = decodedXsrf)
+    }
+
+    fun decodeXsrf(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || !trimmed.contains('%')) return trimmed
+        return runCatching { URLDecoder.decode(trimmed, Charsets.UTF_8.name()) }
+            .getOrDefault(trimmed)
+    }
+}
 
 /**
  * Kaggle session cookies are the primary sign-in method. API-token and legacy

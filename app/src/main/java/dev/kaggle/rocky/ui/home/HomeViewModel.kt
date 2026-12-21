@@ -21,16 +21,37 @@ enum class SortOption(val apiValue: String, val label: String) {
     RecentlyRun("dateRun", "Baru dijalankan"),
 }
 
+enum class LanguageFilter(val apiValue: String?, val label: String) {
+    All(null, "Semua"),
+    Python("python", "Python"),
+    R("r", "R"),
+}
+
+enum class AcceleratorFilter(val label: String) {
+    All("Semua"),
+    Gpu("GPU"),
+    Tpu("TPU"),
+}
+
 data class HomeUiState(
     val query: String = "",
     val sort: SortOption = SortOption.Trending,
+    val language: LanguageFilter = LanguageFilter.All,
+    val accelerator: AcceleratorFilter = AcceleratorFilter.All,
     val notebooks: List<KernelMetadataDto> = emptyList(),
     val loading: Boolean = false,
     val loadingMore: Boolean = false,
     val error: String? = null,
     val page: Int = 1,
     val endReached: Boolean = false,
-)
+) {
+    val visibleNotebooks: List<KernelMetadataDto>
+        get() = when (accelerator) {
+            AcceleratorFilter.All -> notebooks
+            AcceleratorFilter.Gpu -> notebooks.filter { it.enableGpu }
+            AcceleratorFilter.Tpu -> notebooks.filter { it.enableTpu }
+        }
+}
 
 class HomeViewModel(private val api: KaggleApi) : ViewModel() {
 
@@ -70,6 +91,16 @@ class HomeViewModel(private val api: KaggleApi) : ViewModel() {
         load(reset = true)
     }
 
+    fun onLanguageChange(filter: LanguageFilter) {
+        if (_state.value.language == filter) return
+        _state.update { it.copy(language = filter) }
+        load(reset = true)
+    }
+
+    fun onAcceleratorChange(filter: AcceleratorFilter) {
+        _state.update { it.copy(accelerator = if (it.accelerator == filter) AcceleratorFilter.All else filter) }
+    }
+
     fun retry() = load(reset = true)
 
     fun loadMore() {
@@ -93,6 +124,7 @@ class HomeViewModel(private val api: KaggleApi) : ViewModel() {
                     sortBy = if (snapshot.query.isBlank()) snapshot.sort.apiValue else "relevance",
                     page = page,
                     pageSize = PAGE_SIZE,
+                    language = snapshot.language.apiValue,
                 )
                 _state.update { state ->
                     val merged = if (reset) response.kernels else state.notebooks + response.kernels

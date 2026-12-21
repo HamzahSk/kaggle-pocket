@@ -22,11 +22,21 @@ def parse_cookie_header(raw: str) -> list[dict[str, str | bool]]:
         name, value = name.strip(), value.strip()
         if not name or not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", name):
             continue
-        cookie: dict[str, str | bool] = {"name": name, "value": value, "path": "/", "secure": True}
         if name.startswith("__Host-"):
-            cookie["url"] = "https://www.kaggle.com/"
+            cookie: dict[str, str | bool] = {
+                "name": name,
+                "value": value,
+                "url": "https://www.kaggle.com/",
+                "secure": True,
+            }
         else:
-            cookie["domain"] = ".kaggle.com"
+            cookie = {
+                "name": name,
+                "value": value,
+                "domain": ".kaggle.com",
+                "path": "/",
+                "secure": True,
+            }
         cookies.append(cookie)
     return cookies
 

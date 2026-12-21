@@ -46,5 +46,15 @@ class NotebookRepository(
         api.listOutput(owner, slug).files.associate { it.fileName to it.url }
     }.getOrDefault(emptyMap())
 
+    /** Full output response including file links and execution log. */
+    suspend fun outputWithLog(owner: String, slug: String): KernelOutputResponse? = runCatching {
+        api.listOutput(owner, slug)
+    }.getOrNull()
+
+    /** Latest execution status (complete / running / queued / error). */
+    suspend fun status(owner: String, slug: String): KernelStatusResponse? = runCatching {
+        api.status(owner, slug)
+    }.getOrNull()
+
     suspend fun recordView(notebook: Notebook) = library.recordView(notebook)
 }

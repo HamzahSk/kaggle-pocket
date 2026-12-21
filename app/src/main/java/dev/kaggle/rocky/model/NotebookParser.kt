@@ -24,6 +24,8 @@ object NotebookParser {
     }
 
     private val ansi = Regex("\u001B\\[[0-9;?]*[ -/]*[@-~]")
+    private val headingRe = Regex("^(#{1,6})\\s+(.+?)\\s*#*$")
+    private val fenceRe = Regex("^```")
 
     fun parse(
         rawSource: String,
@@ -49,6 +51,12 @@ object NotebookParser {
             dockerImage = metadata?.dockerImage,
             cells = parseCells(rawSource, language, kernelType),
             rawSource = rawSource,
+            isPrivate = metadata?.isPrivate == true,
+            categoryIds = splitCsv(metadata?.categoryIds),
+            datasetDataSources = splitCsv(metadata?.datasetDataSources),
+            competitionDataSources = splitCsv(metadata?.competitionDataSources),
+            kernelDataSources = splitCsv(metadata?.kernelDataSources),
+            modelDataSources = splitCsv(metadata?.modelDataSources),
         )
     }
 
@@ -68,7 +76,44 @@ object NotebookParser {
         dockerImage = saved.dockerImage,
         cells = parseCells(rawSource, saved.language, saved.kernelType),
         rawSource = rawSource,
+        isPrivate = saved.isPrivate,
+        categoryIds = saved.categoryIds,
+        datasetDataSources = saved.datasetDataSources,
+        competitionDataSources = saved.competitionDataSources,
+        kernelDataSources = saved.kernelDataSources,
+        modelDataSources = saved.modelDataSources,
     )
+
+    /** Builds a Table of Contents from Markdown headings while ignoring fenced code blocks. */
+    fun extractTableOfContents(cells: List<NotebookCell>): List<TocEntry> {
+        val entries = mutableListOf<TocEntry>()
+        cells.forEachIndexed { index, cell ->
+            if (cell.kind != CellKind.Markdown) return@forEachIndexed
+            var inFence = false
+            for (line in cell.source.lineSequence()) {
+                val trimmed = line.trim()
+                if (fenceRe.containsMatchIn(trimmed)) {
+                    inFence = !inFence
+                    continue
+                }
+                if (inFence) continue
+                val match = headingRe.matchEntire(trimmed) ?: continue
+                val level = match.groupValues[1].length
+                val title = match.groupValues[2].trim()
+                if (title.isNotEmpty()) {
+                    entries.add(TocEntry(cellIndex = index, level = level, title = title))
+                }
+            }
+        }
+        return entries
+    }
+
+    private fun splitCsv(raw: String?): List<String> =
+        raw.orEmpty()
+            .split(',')
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
 
     private fun parseCells(source: String, language: String, kernelType: String): List<NotebookCell> {
         if (kernelType.equals("script", ignoreCase = true)) {
@@ -110,7 +155,8 @@ object NotebookParser {
 
     private fun parseOutput(element: JsonElement): CellOutput? {
         val output = element as? JsonObject ?: return null
-        return when (val type = output.text("output_type")) {
+        val type = output.text("output_type")
+        return when (type) {
             "stream" -> {
                 val text = stripAnsi(output.text("text"))
                 if (text.isBlank()) null
@@ -126,16 +172,17 @@ object NotebookParser {
             }
 
             "execute_result", "display_data" -> {
+                val isResult = type == "execute_result"
                 val data = output["data"] as? JsonObject ?: return null
                 val png = data.text("image/png")
                 val jpeg = data.text("image/jpeg")
                 val html = data.text("text/html")
                 val plain = data.text("text/plain")
                 when {
-                    png.isNotBlank() -> CellOutput.Image(png)
-                    jpeg.isNotBlank() -> CellOutput.Image(jpeg)
-                    html.isNotBlank() -> CellOutput.Html(html, plain.ifBlank { null })
-                    plain.isNotBlank() -> CellOutput.Text(stripAnsi(plain))
+                    png.isNotBlank() -> CellOutput.Image(png, isResult = isResult)
+                    jpeg.isNotBlank() -> CellOutput.Image(jpeg, isResult = isResult)
+                    html.isNotBlank() -> CellOutput.Html(html, plain.ifBlank { null }, isResult = isResult)
+                    plain.isNotBlank() -> CellOutput.Text(stripAnsi(plain), isResult = isResult)
                     else -> null
                 }
             }

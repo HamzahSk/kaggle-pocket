@@ -51,6 +51,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.kaggle.rocky.Graph
+import dev.kaggle.rocky.data.CookieParser
 import dev.kaggle.rocky.data.Credentials
 import dev.kaggle.rocky.data.KaggleApiException
 import dev.kaggle.rocky.util.openUrl
@@ -73,6 +74,7 @@ fun AuthScreen() {
     var key by rememberSaveable { mutableStateOf("") }
     var tokenVisible by rememberSaveable { mutableStateOf(false) }
     var keyVisible by rememberSaveable { mutableStateOf(false) }
+    var cookieVisible by rememberSaveable { mutableStateOf(false) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
@@ -80,19 +82,10 @@ fun AuthScreen() {
         if (loading) return
         val credentials = when (mode) {
             AuthMode.Cookie -> {
-                val pairs = cookieText.lineSequence()
-                    .map { it.trim().removePrefix("cookie:").trim() }
-                    .filter { it.contains('=') }
-                    .joinToString("; ")
-                val xsrf = pairs.split(';').map { it.trim() }
-                    .firstOrNull { it.startsWith("XSRF-TOKEN=") }
-                    ?.substringAfter('=')
-                    .orEmpty()
-                if (pairs.isBlank() || !pairs.contains("__Host-KAGGLEID=")) {
-                    error = "Tempel cookie Kaggle lengkap. Cookie __Host-KAGGLEID wajib ada."
+                CookieParser.parse(cookieText) ?: run {
+                    error = "Tempel cookie Kaggle lengkap (format name=value; ...). Cookie __Host-KAGGLEID wajib ada."
                     return
                 }
-                Credentials.Cookie(pairs, xsrf)
             }
             AuthMode.Token -> {
                 if (token.isBlank()) {
@@ -121,10 +114,12 @@ fun AuthScreen() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                error = if (e is KaggleApiException && e.isAuthError) {
-                    "Kaggle menolak kredensial ini. Pastikan token/API key masih aktif."
-                } else {
-                    e.userMessage()
+                error = when {
+                    e is KaggleApiException && e.isAuthError && mode == AuthMode.Cookie ->
+                        "Kaggle menolak cookie ini (HTTP ${e.statusCode}). Pastikan header lengkap tanpa spasi/baris terpotong dan sesi masih aktif."
+                    e is KaggleApiException && e.isAuthError ->
+                        "Kaggle menolak kredensial ini (HTTP ${e.statusCode}). Pastikan token/API key masih aktif."
+                    else -> e.userMessage()
                 }
                 loading = false
             }
@@ -185,8 +180,28 @@ fun AuthScreen() {
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text("Masuk dengan sesi Kaggle", style = MaterialTheme.typography.titleLarge)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    listOf(
+                        AuthMode.Cookie to "Cookie",
+                        AuthMode.Token to "API Token",
+                        AuthMode.Basic to "Legacy",
+                    ).forEach { (item, label) ->
+                        FilterChip(
+                            selected = mode == item,
+                            onClick = { mode = item; error = null },
+                            label = { Text(label, maxLines = 1) },
+                        )
+                    }
+                }
                 Text(
-                    text = "Cookie dipakai oleh permintaan native, lalu isi notebook dirender di Rocky—halaman Kaggle tidak dibuka di WebView.",
+                    text = when (mode) {
+                        AuthMode.Cookie -> "Cookie dipakai oleh permintaan native, lalu isi notebook dirender di Rocky—halaman Kaggle tidak dibuka di WebView."
+                        AuthMode.Token -> "Gunakan Personal API Token (KGAT_…) untuk akses penuh ke API resmi /api/v1."
+                        AuthMode.Basic -> "Gunakan username dan legacy API key dari kaggle.json."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -196,11 +211,21 @@ fun AuthScreen() {
                         value = cookieText,
                         onValueChange = { cookieText = it; error = null },
                         label = { Text("Cookie header Kaggle") },
-                        placeholder = { Text("cookie: ka_sessionid=…") },
-                        minLines = 4,
+                        placeholder = { Text("__Host-KAGGLEID=…; XSRF-TOKEN=…") },
+                        minLines = 3,
                         maxLines = 8,
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        visualTransformation = if (cookieVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { cookieVisible = !cookieVisible }) {
+                                Icon(
+                                    imageVector = if (cookieVisible) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                    contentDescription = if (cookieVisible) "Sembunyikan cookie" else "Tampilkan cookie",
+                                )
+                            }
+                        },
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = if (cookieVisible) KeyboardType.Ascii else KeyboardType.Password,
+                        ),
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Text(

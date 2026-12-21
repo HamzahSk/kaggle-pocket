@@ -91,6 +91,7 @@ fun NotebookCard(
                 text = humanKernelType(notebook.kernelType),
                 tint = MaterialTheme.colorScheme.secondary,
             )
+            if (notebook.isPrivate) Badge("Privat", tint = MaterialTheme.colorScheme.error)
             if (notebook.enableGpu) Badge("GPU", tint = MaterialTheme.colorScheme.tertiary)
             if (notebook.enableTpu) Badge("TPU", tint = MaterialTheme.colorScheme.tertiary)
             Spacer(Modifier.weight(1f))
