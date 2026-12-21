@@ -14,7 +14,7 @@ class AppContainer(context: Context) {
     val settings = SettingsStore(appContext)
     val library = LibraryStore(appContext)
 
-    private val httpClient = KaggleApi.defaultClient()
+    val httpClient = KaggleApi.defaultClient()
     val api = KaggleApi(httpClient, credentials)
     val repository = NotebookRepository(api, library)
 }

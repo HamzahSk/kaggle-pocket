@@ -468,6 +468,13 @@ class KaggleApi(
         postInternal("kernels.KernelsService/CancelKernelSession", body.toString(), cookie)
     }
 
+    /** Sends a keepalive ping so Kaggle doesn't time out an active interactive session. */
+    suspend fun sendSessionKeepalive(sessionId: Long) {
+        val cookie = requireCookieForEditor()
+        val body = buildJsonObject { put("kernelSessionId", sessionId) }
+        postInternal("kernels.KernelsService/UpdateKernelSessionKeepalive", body.toString(), cookie)
+    }
+
     /** Refreshes GPU/TPU accelerator quota statistics. */
     suspend fun getAcceleratorQuota(): KaggleResponses.AcceleratorQuotaInfo? {
         val cookie = credentials.current() as? Credentials.Cookie ?: return null

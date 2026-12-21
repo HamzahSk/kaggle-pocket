@@ -21,12 +21,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
@@ -34,15 +37,21 @@ import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.OpenInBrowser
+import androidx.compose.material.icons.outlined.PauseCircle
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.PlaylistPlay
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.outlined.StopCircle
 import androidx.compose.material.icons.outlined.Subject
 import androidx.compose.material.icons.outlined.SwapHoriz
+import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -51,6 +60,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -59,9 +69,11 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -76,9 +88,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.kaggle.rocky.Graph
+import dev.kaggle.rocky.data.ConsoleEntry
+import dev.kaggle.rocky.data.ConsoleEntryKind
 import dev.kaggle.rocky.data.KaggleResponses
+import dev.kaggle.rocky.data.KernelConnectionState
 import dev.kaggle.rocky.model.CellKind
 import dev.kaggle.rocky.model.EditableCell
 import dev.kaggle.rocky.ui.components.Badge
@@ -92,11 +108,13 @@ import dev.kaggle.rocky.util.openUrl
 import dev.kaggle.rocky.util.relativeTime
 
 /**
- * 100% native Jetpack Compose notebook editor (zero WebView).
+ * 100% native Jetpack Compose interactive notebook editor & live console.
  *
- * Loads notebook metadata, draft `.ipynb`, session status, accelerator quota, and version
- * history concurrently in the background via Kaggle's `/api/i/kernels.KernelsService` APIs.
- * Saves edits and runtime settings straight back to Kaggle via `UpdateKernelDraft`.
+ * All UI (cells, Run buttons, live outputs, console REPL, session controls, GPU/TPU quota,
+ * and version history) is rendered natively in Compose. Code execution connects directly
+ * over OkHttp REST + WebSocket (`JupyterClient`) to Kaggle's Jupyter Server proxy, while
+ * an invisible `0dp x 0dp` `KaggleSessionBridge` runs silently in the background to satisfy
+ * Kaggle's browser-origin `recaptchaV3Token` requirement for `CreateKernelSession`.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -108,11 +126,51 @@ fun NotebookEditorScreen(
     val context = LocalContext.current
     val vm: NotebookEditorViewModel = viewModel(
         key = "editor-$owner/$slug",
-        factory = NotebookEditorViewModel.Factory(Graph.container.api, owner, slug),
+        factory = NotebookEditorViewModel.Factory(
+            api = Graph.container.api,
+            credentials = Graph.container.credentials,
+            httpClient = Graph.container.httpClient,
+            owner = owner,
+            slug = slug,
+        ),
     )
     val state by vm.state.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
     val editUrl = remember(owner, slug) { "https://www.kaggle.com/code/$owner/$slug/edit" }
+
+    val sessionBridge = remember(context, owner, slug) {
+        KaggleSessionBridge(
+            context = context,
+            owner = owner,
+            slug = slug,
+            onLog = vm::onBridgeLog,
+            onSessionStatus = vm::onBridgeSessionStatus,
+            onSessionId = vm::onBridgeSessionId,
+            onProxyUrl = vm::onBridgeProxyUrl,
+            onReady = vm::onBridgeReady,
+        )
+    }
+
+    DisposableEffect(sessionBridge) {
+        vm.attachBridgeActions(
+            object : NotebookEditorViewModel.BridgeActions {
+                override fun startSession() = sessionBridge.triggerStartSession()
+                override fun stopSession() = sessionBridge.triggerStopSession()
+                override fun restartSession() = sessionBridge.triggerRestartSession()
+                override fun interrupt() = sessionBridge.triggerInterrupt()
+            },
+        )
+        onDispose {
+            vm.attachBridgeActions(null)
+            sessionBridge.destroy()
+        }
+    }
+
+    LaunchedEffect(state.cookieHeader) {
+        if (state.cookieHeader.isNotBlank()) {
+            sessionBridge.startLoading(state.cookieHeader)
+        }
+    }
 
     LaunchedEffect(state.message) {
         val msg = state.message ?: return@LaunchedEffect
@@ -134,13 +192,10 @@ fun NotebookEditorScreen(
                             overflow = TextOverflow.Ellipsis,
                         )
                         val subtitle = buildString {
-                            append(if (state.dirty) "Belum disimpan" else "Editor Native")
+                            append(formatKernelState(state.kernelState))
                             val seq = state.draft?.sequence ?: 0L
                             if (seq > 0L) append(" • seq #$seq")
-                            state.draft?.sessionStatus?.takeIf { it.isNotBlank() }?.let {
-                                append(" • ")
-                                append(formatSessionStatus(it))
-                            }
+                            if (state.dirty) append(" • belum disimpan")
                         }
                         Text(
                             text = subtitle,
@@ -204,89 +259,198 @@ fun NotebookEditorScreen(
             )
         },
     ) { padding ->
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
                 .imePadding(),
         ) {
-            if (state.loading) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        CircularProgressIndicator()
-                        Text(
-                            text = "Memuat draft, sesi, kuota & versi…",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            // Invisible 0dp headless bridge for Kaggle session lifecycle (reCAPTCHA v3 origin)
+            AndroidView(
+                factory = { sessionBridge.view },
+                modifier = Modifier.size(0.dp),
+            )
+
+            Column(modifier = Modifier.fillMaxSize()) {
+                if (state.loading) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            CircularProgressIndicator()
+                            Text(
+                                text = "Memuat draft, sesi, kuota & versi…",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    return@Column
+                }
+
+                if (state.error != null && state.cells.isEmpty()) {
+                    ErrorState(
+                        message = state.error.orEmpty(),
+                        onRetry = { vm.load() },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    return@Column
+                }
+
+                val tabs = listOf(
+                    "Editor",
+                    "Console (${state.consoleEntries.size})",
+                    "Sesi",
+                    "Versi (${state.versions.size})",
+                )
+                TabRow(selectedTabIndex = state.selectedTab) {
+                    tabs.forEachIndexed { idx, label ->
+                        Tab(
+                            selected = state.selectedTab == idx,
+                            onClick = { vm.selectTab(idx) },
+                            text = {
+                                Text(
+                                    text = label,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
                         )
                     }
                 }
-                return@Column
-            }
 
-            if (state.error != null && state.cells.isEmpty()) {
-                ErrorState(
-                    message = state.error.orEmpty(),
-                    onRetry = { vm.load() },
-                    modifier = Modifier.fillMaxSize(),
+                SessionControlBar(
+                    kernelState = state.kernelState,
+                    onStart = vm::startSession,
+                    onStop = vm::stopSession,
+                    onRunAll = vm::runAllCells,
+                    onInterrupt = vm::interruptKernel,
+                    onRestart = vm::restartKernel,
                 )
-                return@Column
-            }
 
-            val tabs = listOf(
-                "Editor (${state.cells.size})",
-                "Sesi & Kuota",
-                "Versi (${state.versions.size})",
-            )
-            TabRow(selectedTabIndex = state.selectedTab) {
-                tabs.forEachIndexed { idx, label ->
-                    Tab(
-                        selected = state.selectedTab == idx,
-                        onClick = { vm.selectTab(idx) },
-                        text = {
-                            Text(
-                                text = label,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        },
+                when (state.selectedTab) {
+                    0 -> EditorCellsTab(
+                        cells = state.cells,
+                        runningCellIds = state.runningCellIds,
+                        previewCellIds = state.previewCellIds,
+                        language = state.draft?.language ?: "python",
+                        isScript = state.document?.isScript == true,
+                        onRunCell = vm::runCell,
+                        onUpdateSource = vm::updateCellSource,
+                        onAddCell = vm::addCell,
+                        onDeleteCell = vm::deleteCell,
+                        onMoveCell = vm::moveCell,
+                        onToggleKind = vm::toggleCellKind,
+                        onTogglePreview = vm::togglePreview,
+                        onOpenExternal = { openUrl(context, editUrl) },
+                    )
+
+                    1 -> ConsoleTab(
+                        entries = state.consoleEntries,
+                        input = state.consoleInput,
+                        kernelState = state.kernelState,
+                        onInputChange = vm::updateConsoleInput,
+                        onRunCommand = { vm.runConsoleCommand() },
+                        onClear = vm::clearConsole,
+                    )
+
+                    2 -> SessionQuotaTab(
+                        state = state,
+                        onStartSession = vm::startSession,
+                        onRefresh = vm::refreshSession,
+                        onStopSession = vm::stopSession,
+                        onSelectAccelerator = vm::setAccelerator,
+                        onToggleInternet = vm::setInternetEnabled,
+                        onSaveDraft = vm::saveDraft,
+                    )
+
+                    else -> VersionsTab(
+                        versions = state.versions,
+                        onRefresh = vm::refreshSession,
                     )
                 }
             }
+        }
+    }
+}
 
-            when (state.selectedTab) {
-                0 -> EditorCellsTab(
-                    cells = state.cells,
-                    previewCellIds = state.previewCellIds,
-                    language = state.draft?.language ?: "python",
-                    isScript = state.document?.isScript == true,
-                    onUpdateSource = vm::updateCellSource,
-                    onAddCell = vm::addCell,
-                    onDeleteCell = vm::deleteCell,
-                    onMoveCell = vm::moveCell,
-                    onToggleKind = vm::toggleCellKind,
-                    onTogglePreview = vm::togglePreview,
-                    onOpenExternal = { openUrl(context, editUrl) },
-                )
+@Composable
+private fun SessionControlBar(
+    kernelState: KernelConnectionState,
+    onStart: () -> Unit,
+    onStop: () -> Unit,
+    onRunAll: () -> Unit,
+    onInterrupt: () -> Unit,
+    onRestart: () -> Unit,
+) {
+    val active = kernelState == KernelConnectionState.Idle || kernelState == KernelConnectionState.Busy
+    val busy = kernelState == KernelConnectionState.Busy ||
+        kernelState == KernelConnectionState.Starting ||
+        kernelState == KernelConnectionState.Connecting ||
+        kernelState == KernelConnectionState.Stopping
+    val chipTint = when (kernelState) {
+        KernelConnectionState.Idle -> MaterialTheme.colorScheme.primary
+        KernelConnectionState.Busy -> MaterialTheme.colorScheme.tertiary
+        KernelConnectionState.Starting, KernelConnectionState.Connecting -> MaterialTheme.colorScheme.secondary
+        KernelConnectionState.Error -> MaterialTheme.colorScheme.error
+        else -> MaterialTheme.colorScheme.outline
+    }
 
-                1 -> SessionQuotaTab(
-                    state = state,
-                    onRefresh = vm::refreshSession,
-                    onStopSession = vm::stopSession,
-                    onSelectAccelerator = vm::setAccelerator,
-                    onToggleInternet = vm::setInternetEnabled,
-                    onSaveDraft = vm::saveDraft,
-                    onOpenExternal = { openUrl(context, editUrl) },
-                )
-
-                else -> VersionsTab(
-                    versions = state.versions,
-                    onRefresh = vm::refreshSession,
-                )
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Badge(text = formatKernelState(kernelState), tint = chipTint)
+            if (!active) {
+                FilledTonalButton(
+                    onClick = onStart,
+                    enabled = kernelState != KernelConnectionState.Starting &&
+                        kernelState != KernelConnectionState.Connecting,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                    modifier = Modifier.height(32.dp),
+                ) {
+                    if (busy) {
+                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    Text("Start", fontSize = 12.sp)
+                }
+            } else {
+                FilledTonalButton(
+                    onClick = onRunAll,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                    modifier = Modifier.height(32.dp),
+                ) {
+                    Icon(Icons.Outlined.PlaylistPlay, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Run All", fontSize = 12.sp)
+                }
+                IconButton(onClick = onInterrupt, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Outlined.PauseCircle, contentDescription = "Interrupt", modifier = Modifier.size(18.dp))
+                }
+                IconButton(onClick = onRestart, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Outlined.RestartAlt, contentDescription = "Restart kernel", modifier = Modifier.size(18.dp))
+                }
+                IconButton(onClick = onStop, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        Icons.Outlined.StopCircle,
+                        contentDescription = "Stop session",
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
         }
     }
@@ -295,9 +459,11 @@ fun NotebookEditorScreen(
 @Composable
 private fun EditorCellsTab(
     cells: List<EditableCell>,
+    runningCellIds: Set<String>,
     previewCellIds: Set<String>,
     language: String,
     isScript: Boolean,
+    onRunCell: (String) -> Unit,
     onUpdateSource: (String, String) -> Unit,
     onAddCell: (CellKind, String?) -> Unit,
     onDeleteCell: (String) -> Unit,
@@ -316,9 +482,11 @@ private fun EditorCellsTab(
                 index = index,
                 total = cells.size,
                 cell = cell,
+                isRunning = cell.id in runningCellIds,
                 language = language,
                 isScript = isScript,
                 previewing = cell.id in previewCellIds,
+                onRun = { onRunCell(cell.id) },
                 onUpdateSource = { onUpdateSource(cell.id, it) },
                 onMoveUp = { onMoveCell(cell.id, -1) },
                 onMoveDown = { onMoveCell(cell.id, 1) },
@@ -365,9 +533,11 @@ private fun EditableCellCard(
     index: Int,
     total: Int,
     cell: EditableCell,
+    isRunning: Boolean,
     language: String,
     isScript: Boolean,
     previewing: Boolean,
+    onRun: () -> Unit,
     onUpdateSource: (String) -> Unit,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
@@ -379,7 +549,7 @@ private fun EditableCellCard(
 ) {
     val label = when (cell.kind) {
         CellKind.Code -> {
-            val exec = cell.executionCount?.let { "[$it]" } ?: "[ ]"
+            val exec = if (isRunning) "[*]" else cell.executionCount?.let { "[$it]" } ?: "[ ]"
             "In $exec • ${language.uppercase()}"
         }
         CellKind.Markdown -> "MARKDOWN"
@@ -395,7 +565,14 @@ private fun EditableCellCard(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+        border = BorderStroke(
+            width = if (isRunning) 1.5.dp else 1.dp,
+            color = if (isRunning) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+            },
+        ),
     ) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
@@ -404,6 +581,24 @@ private fun EditableCellCard(
             ) {
                 Badge(text = "#${index + 1} • $label", tint = tint)
                 Spacer(Modifier.weight(1f))
+                if (cell.kind == CellKind.Code) {
+                    IconButton(
+                        onClick = onRun,
+                        enabled = !isRunning,
+                        modifier = Modifier.size(32.dp),
+                    ) {
+                        if (isRunning) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(
+                                imageVector = Icons.Outlined.PlayArrow,
+                                contentDescription = "Jalankan sel",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
                 if (cell.kind == CellKind.Markdown) {
                     IconButton(onClick = onTogglePreview, modifier = Modifier.size(32.dp)) {
                         Icon(
@@ -421,43 +616,28 @@ private fun EditableCellCard(
                             modifier = Modifier.size(18.dp),
                         )
                     }
-                    IconButton(
-                        onClick = onMoveUp,
-                        enabled = index > 0,
-                        modifier = Modifier.size(32.dp),
-                    ) {
+                    IconButton(onClick = onMoveUp, enabled = index > 0, modifier = Modifier.size(32.dp)) {
                         Icon(
                             imageVector = Icons.Outlined.ArrowUpward,
                             contentDescription = "Geser ke atas",
                             modifier = Modifier.size(18.dp),
                         )
                     }
-                    IconButton(
-                        onClick = onMoveDown,
-                        enabled = index < total - 1,
-                        modifier = Modifier.size(32.dp),
-                    ) {
+                    IconButton(onClick = onMoveDown, enabled = index < total - 1, modifier = Modifier.size(32.dp)) {
                         Icon(
                             imageVector = Icons.Outlined.ArrowDownward,
                             contentDescription = "Geser ke bawah",
                             modifier = Modifier.size(18.dp),
                         )
                     }
-                    IconButton(
-                        onClick = onAddCodeAfter,
-                        modifier = Modifier.size(32.dp),
-                    ) {
+                    IconButton(onClick = onAddCodeAfter, modifier = Modifier.size(32.dp)) {
                         Icon(
                             imageVector = Icons.Outlined.Code,
                             contentDescription = "Tambah sel kode di bawah",
                             modifier = Modifier.size(18.dp),
                         )
                     }
-                    IconButton(
-                        onClick = onDelete,
-                        enabled = total > 1,
-                        modifier = Modifier.size(32.dp),
-                    ) {
+                    IconButton(onClick = onDelete, enabled = total > 1, modifier = Modifier.size(32.dp)) {
                         Icon(
                             imageVector = Icons.Outlined.DeleteOutline,
                             contentDescription = "Hapus sel",
@@ -539,16 +719,147 @@ private fun EditableCellCard(
     }
 }
 
+@Composable
+private fun ConsoleTab(
+    entries: List<ConsoleEntry>,
+    input: String,
+    kernelState: KernelConnectionState,
+    onInputChange: (String) -> Unit,
+    onRunCommand: () -> Unit,
+    onClear: () -> Unit,
+) {
+    val listState = rememberLazyListState()
+    LaunchedEffect(entries.size) {
+        if (entries.isNotEmpty()) {
+            listState.animateScrollToItem(entries.lastIndex)
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Console Interaktif (${entries.size})",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            TextButton(onClick = onClear, enabled = entries.isNotEmpty()) {
+                Text("Bersihkan")
+            }
+        }
+        HorizontalDivider()
+
+        if (entries.isEmpty()) {
+            EmptyState(
+                icon = Icons.Outlined.Terminal,
+                title = "Console kosong",
+                subtitle = "Mulai sesi lalu jalankan sel atau ketik perintah Python di bawah.",
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+            )
+        } else {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentPadding = PaddingValues(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(entries, key = { it.id }) { entry ->
+                    ConsoleEntryRow(entry)
+                }
+            }
+        }
+
+        HorizontalDivider()
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedTextField(
+                value = input,
+                onValueChange = onInputChange,
+                placeholder = { Text(">>> print('halo')", fontFamily = FontFamily.Monospace) },
+                textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp),
+                singleLine = false,
+                maxLines = 4,
+                modifier = Modifier.weight(1f),
+            )
+            FilledIconButton(
+                onClick = onRunCommand,
+                enabled = input.isNotBlank() && kernelState != KernelConnectionState.Starting,
+            ) {
+                Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = "Jalankan perintah")
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConsoleEntryRow(entry: ConsoleEntry) {
+    val (tag, tint) = when (entry.kind) {
+        ConsoleEntryKind.System -> "SYS" to MaterialTheme.colorScheme.secondary
+        ConsoleEntryKind.Input -> "IN" to MaterialTheme.colorScheme.primary
+        ConsoleEntryKind.Stdout -> "OUT" to MaterialTheme.colorScheme.onSurface
+        ConsoleEntryKind.Stderr -> "ERR" to MaterialTheme.colorScheme.error
+        ConsoleEntryKind.Result -> "RES" to MaterialTheme.colorScheme.tertiary
+        ConsoleEntryKind.Error -> "EXC" to MaterialTheme.colorScheme.error
+    }
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Badge(text = tag, tint = tint)
+                Text(
+                    text = entry.timestamp,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Text(
+                text = entry.text,
+                style = TextStyle(
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                    color = if (entry.kind == ConsoleEntryKind.Error || entry.kind == ConsoleEntryKind.Stderr) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                ),
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SessionQuotaTab(
     state: EditorUiState,
+    onStartSession: () -> Unit,
     onRefresh: () -> Unit,
     onStopSession: () -> Unit,
     onSelectAccelerator: (EditorAccelerator) -> Unit,
     onToggleInternet: (Boolean) -> Unit,
     onSaveDraft: () -> Unit,
-    onOpenExternal: () -> Unit,
 ) {
     val draft = state.draft
     val meta = state.metadata
@@ -573,7 +884,7 @@ private fun SessionQuotaTab(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = formatSessionStatus(draft?.sessionStatus.orEmpty()),
+                            text = formatKernelState(state.kernelState),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -588,35 +899,31 @@ private fun SessionQuotaTab(
                     }
                     InfoRow("Session ID", draft?.sessionId?.takeIf { it > 0L }?.toString() ?: "—")
                     InfoRow("Kernel ID", meta?.id?.takeIf { it > 0L }?.toString() ?: "—")
+                    InfoRow("Jupyter Kernel", state.jupyterKernelId?.take(12) ?: "Belum terhubung")
+                    InfoRow("Proxy Status", if (state.proxyUrl != null) "Tersedia" else "Menunggu Start")
                     InfoRow("Draft Sequence", draft?.sequence?.toString() ?: "—")
                     InfoRow("Bahasa / Tipe", "${draft?.language ?: "—"} / ${draft?.kernelType ?: "—"}")
                     InfoRow("Timeout Sesi", draft?.sessionTimeoutSeconds?.takeIf { it > 0 }?.let { "${it / 60} menit" } ?: "—")
-                    if (state.lastRunStatus.isNotBlank()) {
-                        InfoRow("Status Run Terakhir", state.lastRunStatus.uppercase())
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        FilledTonalButton(
-                            onClick = onRefresh,
-                            enabled = !state.refreshing,
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            if (state.refreshing) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                            } else {
-                                Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                            }
-                            Spacer(Modifier.width(6.dp))
-                            Text("Perbarui")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilledTonalButton(onClick = onStartSession, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Start")
+                        }
+                        OutlinedButton(onClick = onRefresh, enabled = !state.refreshing, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Refresh")
                         }
                         OutlinedButton(
                             onClick = onStopSession,
-                            enabled = !state.cancellingSession && (draft?.sessionId ?: 0L) > 0L,
+                            enabled = !state.cancellingSession,
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
                             modifier = Modifier.weight(1f),
                         ) {
                             Icon(Icons.Outlined.StopCircle, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Stop Sesi")
+                            Spacer(Modifier.width(4.dp))
+                            Text("Stop")
                         }
                     }
                 }
@@ -692,35 +999,6 @@ private fun SessionQuotaTab(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                    }
-                }
-            }
-        }
-
-        item {
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Tanpa WebView",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                    )
-                    Text(
-                        text = "Editing sel kode/markdown, penyimpanan draft, pengaturan akselerator/internet, " +
-                            "kuota GPU/TPU, dan riwayat versi berjalan 100% secara native di background melalui " +
-                            "Kaggle `/api/i/kernels.KernelsService`. Untuk eksekusi sel interaktif langsung " +
-                            "di container ephemeral `jupyter-proxy`, gunakan tombol browser eksternal.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                    )
-                    OutlinedButton(onClick = onOpenExternal) {
-                        Icon(Icons.Outlined.OpenInBrowser, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Buka Jupyter Eksternal")
                     }
                 }
             }
@@ -850,14 +1128,14 @@ private fun InfoRow(label: String, value: String) {
     }
 }
 
-private fun formatSessionStatus(raw: String): String = when (raw.uppercase()) {
-    "RUNNING", "STARTING" -> "Aktif ($raw)"
-    "CANCEL_ACKNOWLEDGED", "STOPPED" -> "Berhenti"
-    "CANCEL_REQUESTED" -> "Menghentikan…"
-    "QUEUED" -> "Antre"
-    "COMPLETE" -> "Selesai"
-    "" -> "Idle"
-    else -> raw.replace('_', ' ').lowercase().replaceFirstChar { it.uppercase() }
+private fun formatKernelState(state: KernelConnectionState): String = when (state) {
+    KernelConnectionState.Stopped -> "Berhenti"
+    KernelConnectionState.Starting -> "Memulai VM…"
+    KernelConnectionState.Connecting -> "Menghubungkan…"
+    KernelConnectionState.Idle -> "Terhubung • Idle"
+    KernelConnectionState.Busy -> "Menjalankan…"
+    KernelConnectionState.Stopping -> "Menghentikan…"
+    KernelConnectionState.Error -> "Koneksi Error"
 }
 
 private fun formatSeconds(seconds: Long): String {
