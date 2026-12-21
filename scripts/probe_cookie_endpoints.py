@@ -1,10 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only HTTP probe comparing Kaggle /api/v1 vs /api/i with session Cookie.
-
-Safe for public repositories: never prints cookies, tokens, account info, or
-response bodies — only HTTP status codes, top-level JSON key names, and error
-code/message strings.
-"""
+"""Inspect cookie-auth JSON schemas (keys and types ONLY — never private values)."""
 from __future__ import annotations
 
 import json
@@ -12,6 +7,7 @@ import os
 import urllib.error
 import urllib.parse
 import urllib.request
+from typing import Any
 
 UA = (
     "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 "
@@ -27,65 +23,67 @@ def extract_xsrf(cookie: str) -> str:
     return ""
 
 
-def probe(
-    label: str,
-    method: str,
-    url: str,
-    cookie: str,
-    xsrf: str,
-    body: dict | None = None,
-    include_xsrf: bool = True,
-    use_browser_ua: bool = True,
-) -> dict:
+def schema_of(obj: Any, depth: int = 0) -> Any:
+    if depth > 4:
+        return type(obj).__name__
+    if isinstance(obj, dict):
+        return {k: schema_of(v, depth + 1) for k, v in list(obj.items())[:30]}
+    if isinstance(obj, list):
+        return [schema_of(obj[0], depth + 1)] if obj else []
+    if isinstance(obj, bool):
+        return "bool"
+    if isinstance(obj, (int, float)):
+        return "number"
+    if isinstance(obj, str):
+        return f"str(len={len(obj)})"
+    return "null"
+
+
+def post_json(url: str, cookie: str, xsrf: str, body: dict) -> tuple[int, Any]:
+    headers = {
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+        "Origin": "https://www.kaggle.com",
+        "Referer": "https://www.kaggle.com/code",
+        "User-Agent": UA,
+        "Cookie": cookie,
+    }
+    if xsrf:
+        headers["X-XSRF-TOKEN"] = xsrf
+    req = urllib.request.Request(
+        url, data=json.dumps(body).encode("utf-8"), headers=headers, method="POST"
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8", errors="replace"))
+    except urllib.error.HTTPError as exc:
+        raw = exc.read().decode("utf-8", errors="replace")
+        try:
+            return exc.code, json.loads(raw)
+        except json.JSONDecodeError:
+            return exc.code, {"raw_len": len(raw)}
+
+
+def get_json(url: str, cookie: str, xsrf: str) -> tuple[int, Any]:
     headers = {
         "Accept": "application/json",
         "Origin": "https://www.kaggle.com",
         "Referer": "https://www.kaggle.com/code",
-        "User-Agent": UA if use_browser_ua else "Rocky-Android/1.0 (Kaggle notebook reader)",
+        "User-Agent": UA,
         "Cookie": cookie,
     }
-    if include_xsrf and xsrf:
+    if xsrf:
         headers["X-XSRF-TOKEN"] = xsrf
-    data = None
-    if body is not None:
-        headers["Content-Type"] = "application/json"
-        data = json.dumps(body).encode("utf-8")
-
-    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    req = urllib.request.Request(url, headers=headers, method="GET")
     try:
         with urllib.request.urlopen(req, timeout=20) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
-            info = {"label": label, "method": method, "status": resp.status}
-            try:
-                parsed = json.loads(raw)
-                if isinstance(parsed, dict):
-                    info["top_keys"] = sorted(list(parsed.keys()))[:12]
-                    if "kernels" in parsed and isinstance(parsed["kernels"], list):
-                        info["kernels_count"] = len(parsed["kernels"])
-                    if "items" in parsed and isinstance(parsed["items"], list):
-                        info["items_count"] = len(parsed["items"])
-                elif isinstance(parsed, list):
-                    info["list_len"] = len(parsed)
-                    if parsed and isinstance(parsed[0], dict):
-                        info["first_keys"] = sorted(list(parsed[0].keys()))[:12]
-            except json.JSONDecodeError:
-                info["non_json_len"] = len(raw)
-            return info
+            return resp.status, json.loads(resp.read().decode("utf-8", errors="replace"))
     except urllib.error.HTTPError as exc:
-        err_body = exc.read().decode("utf-8", errors="replace")
-        info = {"label": label, "method": method, "status": exc.code}
+        raw = exc.read().decode("utf-8", errors="replace")
         try:
-            parsed = json.loads(err_body)
-            if isinstance(parsed, dict):
-                if "code" in parsed:
-                    info["err_code"] = parsed["code"]
-                if "message" in parsed:
-                    info["err_message"] = str(parsed["message"])[:80]
+            return exc.code, json.loads(raw)
         except json.JSONDecodeError:
-            pass
-        return info
-    except Exception as exc:
-        return {"label": label, "method": method, "error": type(exc).__name__}
+            return exc.code, {"raw_len": len(raw)}
 
 
 def main() -> int:
@@ -94,110 +92,126 @@ def main() -> int:
         print("KAGGLE_COOKIE empty")
         return 2
     xsrf = extract_xsrf(cookie)
-    meta = {
-        "has_host_kaggleid": "__Host-KAGGLEID=" in cookie,
-        "has_xsrf": bool(xsrf),
-        "has_ka_sessionid": "ka_sessionid=" in cookie,
-        "cookie_parts": len([p for p in cookie.split(";") if "=" in p]),
-    }
 
-    checks = [
-        probe(
-            "v1_kernels_list_with_xsrf",
-            "GET",
-            "https://www.kaggle.com/api/v1/kernels/list?page=1&pageSize=1&sortBy=hotness",
-            cookie,
-            xsrf,
-        ),
-        probe(
-            "v1_kernels_list_rocky_ua_raw_xsrf",
-            "GET",
-            "https://www.kaggle.com/api/v1/kernels/list?page=1&pageSize=1&sortBy=hotness",
-            cookie,
-            xsrf,
-            use_browser_ua=False,
-        ),
-        probe(
-            "v1_kernels_list_no_xsrf",
-            "GET",
-            "https://www.kaggle.com/api/v1/kernels/list?page=1&pageSize=1&sortBy=hotness",
-            cookie,
-            xsrf,
-            include_xsrf=False,
-        ),
-        probe(
-            "v1_kernels_pull_public",
-            "GET",
-            "https://www.kaggle.com/api/v1/kernels/pull?userName=alexisbcook&kernelSlug=titanic-tutorial",
-            cookie,
-            xsrf,
-        ),
-        probe(
-            "v1_kernels_status_public",
-            "GET",
-            "https://www.kaggle.com/api/v1/kernels/status?userName=alexisbcook&kernelSlug=titanic-tutorial",
-            cookie,
-            xsrf,
-        ),
-        probe(
-            "api_i_get_current_user_theme",
-            "POST",
-            "https://www.kaggle.com/api/i/users.UsersService/GetCurrentUserTheme",
-            cookie,
-            xsrf,
-            body={},
-        ),
-        probe(
-            "api_i_get_current_user_theme_no_xsrf",
-            "POST",
-            "https://www.kaggle.com/api/i/users.UsersService/GetCurrentUserTheme",
-            cookie,
-            xsrf,
-            body={},
-            include_xsrf=False,
-        ),
-        probe(
-            "api_i_get_kernel_landing_page",
-            "POST",
-            "https://www.kaggle.com/api/i/kernels.KernelsService/GetKernelLandingPage",
-            cookie,
-            xsrf,
-            body={},
-        ),
-        probe(
-            "api_i_list_search_content",
-            "POST",
-            "https://www.kaggle.com/api/i/search.SearchContentService/ListSearchContent",
-            cookie,
-            xsrf,
-            body={"filters": {"query": "", "listType": "LIST_TYPE_KERNELS"}, "pageSize": 5},
-        ),
-        probe(
-            "api_i_get_kernel_view_model",
-            "POST",
-            "https://www.kaggle.com/api/i/kernels.LegacyKernelsService/GetKernelViewModel",
-            cookie,
-            xsrf,
-            body={"userName": "alexisbcook", "kernelSlug": "titanic-tutorial"},
-        ),
-    ]
+    out: dict[str, Any] = {}
 
-    result = {"meta": meta, "checks": checks}
-    out = json.dumps(result, indent=2)
-    print(out)
-    # Publish to Check Run if GH_TOKEN is available
+    # 1) Inspect GetKernelLandingPage schema (keys/types only)
+    st, data = post_json(
+        "https://www.kaggle.com/api/i/kernels.KernelsService/GetKernelLandingPage",
+        cookie,
+        xsrf,
+        {},
+    )
+    out["landing_page"] = {"status": st, "schema": schema_of(data)}
+    if st == 200 and isinstance(data, dict) and data.get("shelves"):
+        shelf_info = []
+        for sh in data["shelves"][:6]:
+            if isinstance(sh, dict):
+                items = sh.get("kernels") or sh.get("items") or sh.get("documents") or []
+                shelf_info.append({
+                    "keys": sorted(sh.keys()),
+                    "count": len(items) if isinstance(items, list) else 0,
+                    "title_kind": sh.get("title") if isinstance(sh.get("title"), str) and len(sh.get("title")) < 40 else None,
+                    "type": sh.get("type") or sh.get("shelfType"),
+                })
+        out["landing_shelves"] = shelf_info
+
+    # 2) Probe v1/kernels/files & v1/kernels/output with cookie
+    for name, url in [
+        ("v1_files", "https://www.kaggle.com/api/v1/kernels/files?userName=alexisbcook&kernelSlug=titanic-tutorial&pageSize=5"),
+        ("v1_output", "https://www.kaggle.com/api/v1/kernels/output?userName=alexisbcook&kernelSlug=titanic-tutorial&pageSize=5"),
+    ]:
+        st2, d2 = get_json(url, cookie, xsrf)
+        out[name] = {"status": st2, "schema": schema_of(d2)}
+
+    # 3) Capture ListSearchContent request/response schema in Playwright (keys only)
+    try:
+        from playwright.sync_api import sync_playwright
+
+        captured: list[dict[str, Any]] = []
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            context = browser.new_context(locale="en-US", viewport={"width": 1280, "height": 720})
+            for part in cookie.split(";"):
+                item = part.strip()
+                if "=" not in item:
+                    continue
+                k, v = item.split("=", 1)
+                k, v = k.strip(), v.strip()
+                if k.startswith("__Host-"):
+                    c = {"name": k, "value": v, "url": "https://www.kaggle.com/", "secure": True}
+                else:
+                    c = {"name": k, "value": v, "domain": ".kaggle.com", "path": "/", "secure": True}
+                try:
+                    context.add_cookies([c])
+                except Exception:
+                    pass
+            page = context.new_page()
+
+            def on_resp(resp):
+                if "ListSearchContent" in resp.url or "GetKernelLandingPage" in resp.url or "ListKernels" in resp.url:
+                    entry: dict[str, Any] = {
+                        "path": urllib.parse.urlparse(resp.url).path,
+                        "status": resp.status,
+                    }
+                    try:
+                        req_body = resp.request.post_data
+                        if req_body:
+                            parsed_req = json.loads(req_body)
+                            # Keep structure & safe enum values (strip free-text queries)
+                            def safe_req(o):
+                                if isinstance(o, dict):
+                                    return {
+                                        kk: ("<str>" if kk.lower() in ("query", "search", "username", "owner", "slug", "token", "pagetoken") else safe_req(vv))
+                                        for kk, vv in o.items()
+                                    }
+                                if isinstance(o, list):
+                                    return [safe_req(o[0])] if o else []
+                                if isinstance(o, str) and len(o) <= 32:
+                                    return o
+                                if isinstance(o, (int, float, bool)) or o is None:
+                                    return o
+                                return type(o).__name__
+                            entry["req_body"] = safe_req(parsed_req)
+                    except Exception:
+                        pass
+                    try:
+                        entry["resp_schema"] = schema_of(resp.json())
+                    except Exception:
+                        pass
+                    captured.append(entry)
+
+            page.on("response", on_resp)
+            for target in [
+                "https://www.kaggle.com/work/code",
+                "https://www.kaggle.com/code?search=titanic",
+            ]:
+                try:
+                    page.goto(target, wait_until="domcontentloaded", timeout=45000)
+                    page.wait_for_timeout(4000)
+                except Exception:
+                    pass
+            browser.close()
+        out["captured_api"] = captured[:8]
+    except Exception as exc:
+        out["playwright_error"] = type(exc).__name__
+
+    # 4) Also probe /api/i/search.SearchContentService/ListSearchContent with enum values if captured
+    rendered = json.dumps(out, indent=2)
+    print(rendered)
+
     token = os.environ.get("GH_TOKEN")
     repo = os.environ.get("REPO")
     sha = os.environ.get("HEAD_SHA")
     if token and repo and sha:
         payload = {
-            "name": "Kaggle cookie endpoint probe",
+            "name": "Kaggle cookie schema probe",
             "head_sha": sha,
             "status": "completed",
             "conclusion": "success",
             "output": {
-                "title": "Read-only /api/v1 vs /api/i cookie auth probe",
-                "summary": "```json\n" + out + "\n```",
+                "title": "Read-only /api/i JSON schemas (keys/types only)",
+                "summary": "```json\n" + rendered[:64000] + "\n```",
             },
         }
         req = urllib.request.Request(
@@ -213,7 +227,7 @@ def main() -> int:
         )
         with urllib.request.urlopen(req, timeout=30) as resp:
             created = json.loads(resp.read().decode("utf-8"))
-            print(f"::notice title=probe-check-run-id::{created.get('id')}")
+            print(f"::notice title=schema-check-run-id::{created.get('id')}")
     return 0
 
 
