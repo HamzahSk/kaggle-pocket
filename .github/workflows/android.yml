@@ -31,7 +31,7 @@ jobs:
           rc=$?
           cat /tmp/test.log
           if [ "$rc" -ne 0 ]; then
-            ERR=$(grep -E "e: |FAILED|AssertionError|Expected|java\.lang\." /tmp/test.log | tail -n 20 | tr '\n' ' ' | cut -c1-1800)
+            ERR=$(grep -E "e: |FAILED|AssertionError|Expected" /tmp/test.log | head -n 15 | tr '\n' ' ' | cut -c1-1800)
             echo "::error title=unit-test-error::$ERR"
             exit "$rc"
           fi
